@@ -10,9 +10,16 @@ import {
   Trophy,
   Tv,
 } from 'lucide-react';
+import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { BroadcastChannel, BroadcastTopic } from '../types/broadcast';
 import type { PublicSiteConfig } from '../types/config';
-import { getAccentPalette } from '../utils/accentTheme';
+import { getAccentPalette, getSiteTemplate, type SiteTemplateDef } from '../utils/accentTheme';
+
+function updateSpotlightCoords(e: ReactPointerEvent<HTMLElement>) {
+  const rect = e.currentTarget.getBoundingClientRect();
+  e.currentTarget.style.setProperty('--mx', `${e.clientX - rect.left}px`);
+  e.currentTarget.style.setProperty('--my', `${e.clientY - rect.top}px`);
+}
 
 interface AndroidTvHomeProps {
   siteConfig?: PublicSiteConfig;
@@ -35,12 +42,14 @@ function LeanbackChannelTile({
   channel,
   isFavorite,
   accentBorder,
+  template,
   onSelect,
   onToggleFavorite,
 }: {
   channel: BroadcastChannel;
   isFavorite: boolean;
   accentBorder: string;
+  template: SiteTemplateDef;
   onSelect: (ch: BroadcastChannel) => void;
   onToggleFavorite: (id: string) => void;
 }) {
@@ -48,7 +57,8 @@ function LeanbackChannelTile({
 
   return (
     <div
-      className={`group relative w-[166px] sm:w-[196px] lg:w-[216px] shrink-0 snap-start overflow-hidden rounded-2xl border border-white/10 bg-[#10121E] transition-all duration-200 hover:-translate-y-0.5 hover:border-white/30 hover:bg-[#171A2B] focus-within:${accentBorder} focus-within:ring-2 focus-within:ring-white/30`}
+      onPointerMove={updateSpotlightCoords}
+      className={`ui-moment-card group relative w-[166px] sm:w-[196px] lg:w-[216px] shrink-0 snap-start overflow-hidden rounded-2xl border ${template.borderClass} ${template.cardBg} ${template.cardHoverBg} transition-all duration-200 hover:border-white/30 focus-within:${accentBorder} focus-within:ring-2 focus-within:ring-white/30`}
     >
       <button
         type="button"
@@ -177,6 +187,7 @@ export function AndroidTvHome({
   const [heroBgFailed, setHeroBgFailed] = useState(false);
 
   const accent = getAccentPalette(siteConfig?.accentPreset);
+  const template = getSiteTemplate(siteConfig?.siteTemplate);
   const backdropUrl = siteConfig?.splashPosterUrl || HERO_BACKDROP;
   const heroTitle =
     featuredChannel?.name || siteConfig?.heroTitle || 'بث مباشر بلا انقطاع';
@@ -187,7 +198,7 @@ export function AndroidTvHome({
   return (
     <div className="space-y-7 pb-6">
       {/* Full-Bleed Android TV Hero Spotlight Banner */}
-      <section className="relative overflow-hidden sm:rounded-3xl border-b sm:border border-white/10 bg-[#0A0B14] min-h-[300px] sm:min-h-[360px] lg:min-h-[410px] flex items-end shadow-2xl shadow-black/60">
+      <section className={`ui-moment-enter relative overflow-hidden sm:rounded-3xl border-b sm:border ${template.borderClass} ${template.cardBg} min-h-[300px] sm:min-h-[360px] lg:min-h-[410px] flex items-end shadow-2xl shadow-black/60`}>
         {!heroBgFailed && (
           <img
             src={backdropUrl}
@@ -201,11 +212,11 @@ export function AndroidTvHome({
         {/* Cinematic Android TV gradient scrims */}
         <div
           aria-hidden="true"
-          className="absolute inset-0 bg-gradient-to-t from-[#080910] via-[#080910]/65 to-transparent"
+          className={`absolute inset-0 bg-gradient-to-t ${template.heroScrim}`}
         />
         <div
           aria-hidden="true"
-          className="absolute inset-0 bg-gradient-to-l from-[#080910]/95 via-[#080910]/55 to-transparent"
+          className={`absolute inset-0 bg-gradient-to-l ${template.heroScrim}`}
         />
 
         {/* Hero Brand Mark Badge (Top-Left RTL away from nav) */}
@@ -244,7 +255,7 @@ export function AndroidTvHome({
                 if (featuredChannel) onWatchChannel(featuredChannel);
                 else if (beinChannels[0]) onWatchChannel(beinChannels[0]);
               }}
-              className={`inline-flex min-h-[46px] items-center gap-2 rounded-xl ${accent.solidBg} ${accent.solidHover} px-6 py-2.5 text-sm font-extrabold text-white shadow-lg shadow-black/60 transition-transform active:scale-95 focus:outline-none focus-visible:ring-2 ${accent.ring}`}
+              className={`ui-moment-btn inline-flex min-h-[46px] items-center gap-2 rounded-xl ${accent.solidBg} ${accent.solidHover} px-6 py-2.5 text-sm font-extrabold text-white shadow-lg shadow-black/60 focus:outline-none focus-visible:ring-2 ${accent.ring}`}
             >
               <Play className="h-4 w-4 fill-white" />
               <span>شاهد الآن</span>
@@ -256,7 +267,7 @@ export function AndroidTvHome({
                 const target = featuredChannel || beinChannels[0];
                 if (target) onOpenServersForChannel(target);
               }}
-              className="inline-flex min-h-[46px] items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-5 py-2.5 text-sm font-bold text-white backdrop-blur-md transition-colors hover:bg-white/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+              className="ui-moment-btn inline-flex min-h-[46px] items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-5 py-2.5 text-sm font-bold text-white backdrop-blur-md transition-colors hover:bg-white/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
             >
               <Layers className="h-4 w-4" />
               <span>تغيير السيرفر</span>
@@ -266,7 +277,7 @@ export function AndroidTvHome({
       </section>
 
       {/* Swimlane 1: beIN Sports Live */}
-      <section className="space-y-3">
+      <section className="ui-moment-enter space-y-3" style={{ animationDelay: '70ms' }}>
         <SwimlaneHeader
           title="beIN Sports المباشرة"
           icon={<Trophy className={`h-5 w-5 ${accent.text}`} />}
@@ -290,6 +301,7 @@ export function AndroidTvHome({
                 channel={ch}
                 isFavorite={favoriteIds.has(ch.id)}
                 accentBorder={accent.border}
+                template={template}
                 onSelect={onWatchChannel}
                 onToggleFavorite={onToggleFavorite}
               />
@@ -300,7 +312,7 @@ export function AndroidTvHome({
 
       {/* Swimlane 2: Live Matches (if populated) */}
       {matchChannels.length > 0 && (
-        <section className="space-y-3">
+        <section className="ui-moment-enter space-y-3" style={{ animationDelay: '130ms' }}>
           <SwimlaneHeader
             title="مباريات مباشرة الآن"
             icon={<Flame className="h-5 w-5 text-rose-400" />}
@@ -314,6 +326,7 @@ export function AndroidTvHome({
                 channel={ch}
                 isFavorite={favoriteIds.has(ch.id)}
                 accentBorder={accent.border}
+                template={template}
                 onSelect={onWatchChannel}
                 onToggleFavorite={onToggleFavorite}
               />
@@ -324,7 +337,7 @@ export function AndroidTvHome({
 
       {/* Swimlane 3: Featured & Custom Channels */}
       {featuredRowChannels.length > 0 && (
-        <section className="space-y-3">
+        <section className="ui-moment-enter space-y-3" style={{ animationDelay: '180ms' }}>
           <SwimlaneHeader
             title="قنوات مميزة ومختارة"
             icon={<Sparkles className="h-5 w-5 text-amber-400" />}
@@ -337,6 +350,7 @@ export function AndroidTvHome({
                 channel={ch}
                 isFavorite={favoriteIds.has(ch.id)}
                 accentBorder={accent.border}
+                template={template}
                 onSelect={onWatchChannel}
                 onToggleFavorite={onToggleFavorite}
               />
@@ -347,7 +361,7 @@ export function AndroidTvHome({
 
       {/* Swimlane 4: Browse Bouquets Tiles */}
       {topics.length > 0 && (
-        <section className="space-y-3">
+        <section className="ui-moment-enter space-y-3" style={{ animationDelay: '220ms' }}>
           <SwimlaneHeader
             title="الباقات والأقسام"
             icon={<Tv className={`h-5 w-5 ${accent.text}`} />}
@@ -359,8 +373,9 @@ export function AndroidTvHome({
                 key={`tile_${topic.id}`}
                 type="button"
                 data-tv-card="true"
+                onPointerMove={updateSpotlightCoords}
                 onClick={() => onSelectTopic(topic.id)}
-                className="flex h-20 w-44 sm:w-48 shrink-0 snap-start items-center justify-between gap-3 rounded-2xl border border-white/10 bg-gradient-to-l from-[#171A2C] to-[#10121E] px-4 text-right transition-all hover:-translate-y-0.5 hover:border-white/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+                className={`ui-moment-card flex h-20 w-44 sm:w-48 shrink-0 snap-start items-center justify-between gap-3 rounded-2xl border ${template.borderClass} ${template.cardBg} ${template.cardHoverBg} px-4 text-right hover:border-white/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40`}
               >
                 <span className="line-clamp-2 text-xs sm:text-sm font-extrabold text-white">
                   {topic.name}

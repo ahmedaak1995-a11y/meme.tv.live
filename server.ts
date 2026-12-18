@@ -223,6 +223,24 @@ async function createApp() {
       const lang = parseLang(req.query.lang);
       const refresh = req.query.refresh === '1';
 
+      if (!refresh) {
+        const indexed = silentCrawler.getIndexedStreams(channelId);
+        if (indexed && indexed.length > 0) {
+          const extra = adminStore.getExtraServersForChannel(channelId);
+          const seenUrls = new Set(indexed.map((s) => s.url));
+          const merged = [
+            ...extra.filter((s) => !seenUrls.has(s.url)),
+            ...indexed,
+          ];
+          res.json({
+            sources: merged,
+            updatedAt: new Date().toISOString(),
+            cached: true,
+          });
+          return;
+        }
+      }
+
       const payload = await dramaLiveService.getChannelStreams(channelId, type, fgCode, lang, refresh);
       res.json(payload);
     } catch (err) {
@@ -384,9 +402,46 @@ async function createApp() {
     res.json({ crawler: silentCrawler.getSnapshot() });
   });
 
+  app.post('/api/admin/upload-logo', requireAdmin, express.json({ limit: '4mb' }), (req, res) => {
+    try {
+      const body = (req.body || {}) as { dataUrl?: unknown };
+      const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl : '';
+      const saved = adminStore.saveUploadedLogo(dataUrl);
+      res.json({ ok: true, ...saved });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'تعذر رفع الشعار',
+      });
+    }
+  });
+
   app.post('/api/admin/cache/clear', requireAdmin, (_req, res) => {
     dramaLiveService.clearCaches();
     res.json({ ok: true, message: 'تم مسح الذاكرة المؤقتة بنجاح' });
+  });
+
+  app.get('/api/uploads/:filename', (req, res) => {
+    const filename = String(req.params.filename || '').trim();
+    const resolved = adminStore.getUploadedLogoPath(filename);
+    if (!resolved) {
+      res.status(404).end();
+      return;
+    }
+    const ext = path.extname(resolved).toLowerCase();
+    const mime =
+      ext === '.png'
+        ? 'image/png'
+        : ext === '.jpg'
+          ? 'image/jpeg'
+          : ext === '.webp'
+            ? 'image/webp'
+            : ext === '.gif'
+              ? 'image/gif'
+              : 'application/octet-stream';
+    res.setHeader('Content-Type', mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.sendFile(resolved);
   });
 
   app.get('/api/stream/proxy', handleStreamProxy);

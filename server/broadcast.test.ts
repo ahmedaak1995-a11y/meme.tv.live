@@ -16,10 +16,11 @@ import {
 import type { StreamSource } from '../src/types/broadcast';
 import {
   adminStore,
+  detectSafeImageExtension,
   isSafeAssetOrUrl,
   mapExtraServerToStreamSource,
 } from './adminStore';
-import { getAccentPalette } from '../src/utils/accentTheme';
+import { getAccentPalette, getSiteTemplate, SITE_TEMPLATES } from '../src/utils/accentTheme';
 
 test('parseChannelSources parses primary JSON ClearKey DASH source and backup HLS sources', () => {
   const primaryJson = JSON.stringify({
@@ -280,5 +281,72 @@ test('getAccentPalette returns requested preset and falls back safely to violet'
   assert.equal(getAccentPalette('emerald').id, 'emerald');
   assert.equal(getAccentPalette('amber').id, 'amber');
   assert.equal(getAccentPalette(undefined).id, 'violet');
+});
+
+test('detectSafeImageExtension accepts PNG/JPEG/GIF/WebP magic bytes and rejects SVG/HTML', () => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
+  const gif = Buffer.from('GIF89a\x01\x00\x01\x00\x80\x00', 'binary');
+  const webp = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP')]);
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+  const html = Buffer.from('<!doctype html><html><body>xss</body></html>');
+
+  assert.equal(detectSafeImageExtension(png), 'png');
+  assert.equal(detectSafeImageExtension(jpg), 'jpg');
+  assert.equal(detectSafeImageExtension(gif), 'gif');
+  assert.equal(detectSafeImageExtension(webp), 'webp');
+  assert.equal(detectSafeImageExtension(svg), null);
+  assert.equal(detectSafeImageExtension(html), null);
+});
+
+test('getSiteTemplate returns all 5 templates and falls back safely to android-tv', () => {
+  const ids = Object.keys(SITE_TEMPLATES);
+  assert.equal(ids.length, 5);
+  assert.equal(getSiteTemplate('tod-cinema').defaultAccent, 'emerald');
+  assert.equal(getSiteTemplate('stadium-gold').defaultAccent, 'amber');
+  assert.equal(getSiteTemplate('apple-glass').defaultAccent, 'cyan');
+  assert.equal(getSiteTemplate('neon-arena').defaultAccent, 'rose');
+  assert.equal(getSiteTemplate(undefined).id, 'android-tv');
+});
+
+test('adminStore.updateConfig clamps and persists new template, watermark, copyright, and stream-lock fields', () => {
+  const prev = adminStore.getPublicConfig();
+  try {
+    const updated = adminStore.updateConfig({
+      siteTemplate: 'stadium-gold',
+      copyrightText: '© 2027 ميمي - MEMI · جميع الحقوق محفوظة',
+      watermarkPosition: 'custom',
+      watermarkX: 150, // should clamp to 96
+      watermarkY: -5, // should clamp to 4
+      watermarkAnimation: 'sweep',
+      watermarkShowLabel: false,
+      motionEnabled: true,
+      lockPlayingStream: true,
+      autoPlayOnSelect: true,
+    });
+    assert.equal(updated.siteTemplate, 'stadium-gold');
+    assert.equal(updated.copyrightText, '© 2027 ميمي - MEMI · جميع الحقوق محفوظة');
+    assert.equal(updated.watermarkPosition, 'custom');
+    assert.equal(updated.watermarkX, 96);
+    assert.equal(updated.watermarkY, 4);
+    assert.equal(updated.watermarkAnimation, 'sweep');
+    assert.equal(updated.watermarkShowLabel, false);
+    assert.equal(updated.motionEnabled, true);
+    assert.equal(updated.lockPlayingStream, true);
+    assert.equal(updated.autoPlayOnSelect, true);
+  } finally {
+    adminStore.updateConfig({
+      siteTemplate: prev.siteTemplate,
+      copyrightText: prev.copyrightText,
+      watermarkPosition: prev.watermarkPosition,
+      watermarkX: prev.watermarkX,
+      watermarkY: prev.watermarkY,
+      watermarkAnimation: prev.watermarkAnimation,
+      watermarkShowLabel: prev.watermarkShowLabel,
+      motionEnabled: prev.motionEnabled,
+      lockPlayingStream: prev.lockPlayingStream,
+      autoPlayOnSelect: prev.autoPlayOnSelect,
+    });
+  }
 });
 

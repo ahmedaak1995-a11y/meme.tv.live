@@ -28,7 +28,7 @@ import type {
   StreamSource,
 } from '../types/broadcast';
 import type { PublicSiteConfig, WatermarkPosition, WatermarkSize } from '../types/config';
-import { getAccentPalette } from '../utils/accentTheme';
+import { getAccentPalette, getSiteTemplate } from '../utils/accentTheme';
 import {
   ENGINE_LABELS,
   formatResolutionBadge,
@@ -89,6 +89,10 @@ function getWatermarkPositionClass(pos: WatermarkPosition): string {
       return 'bottom-14 right-3 sm:bottom-16 sm:right-4';
     case 'bottom-left':
       return 'bottom-14 left-3 sm:bottom-16 sm:left-4';
+    case 'center':
+      return 'top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2';
+    case 'custom':
+      return '';
     case 'top-right':
     default:
       return 'top-3 right-3 sm:top-4 sm:right-4';
@@ -238,8 +242,10 @@ export function VideoStage({
 
   const smartAbrEnabled = siteConfig?.smartAbrEnabled ?? true;
   const autoFailoverEnabled = siteConfig?.autoFailoverEnabled ?? true;
+  const autoPlayOnSelect = siteConfig?.autoPlayOnSelect ?? true;
   const configuredCapHeight = parseConfiguredCapHeight(siteConfig?.maxQualityCap);
   const accent = getAccentPalette(siteConfig?.accentPreset);
+  const template = getSiteTemplate(siteConfig?.siteTemplate);
 
   const [preferredEngine, setPreferredEngine] = useState<PlayerEngineId>(
     siteConfig?.defaultEngine || 'auto'
@@ -743,8 +749,8 @@ export function VideoStage({
           if (!cancelled && !video.paused && video.readyState < 3) {
             tryFailoverOrError('توقف البث');
           }
-        }, 8500);
-      }, 6500);
+        }, 13000);
+      }, 11000);
     };
 
     video.addEventListener('playing', onVideoPlaying);
@@ -757,6 +763,10 @@ export function VideoStage({
       if (cancelled) return;
 
       const attemptPlay = () => {
+        if (!autoPlayOnSelect) {
+          setIsBuffering(false);
+          return;
+        }
         video.play().catch(() => {
           setIsBuffering(false);
         });
@@ -782,15 +792,15 @@ export function VideoStage({
             abr: {
               enabled: true,
               defaultBandwidthEstimate: 18_000_000,
-              switchInterval: 2,
+              switchInterval: 2.5,
             },
             streaming: {
-              bufferingGoal: 18,
-              rebufferingGoal: 2,
+              bufferingGoal: 24,
+              rebufferingGoal: 2.5,
               retryParameters: {
-                maxAttempts: 4,
+                maxAttempts: 6,
                 baseDelay: 700,
-                backoffFactor: 1.6,
+                backoffFactor: 1.5,
               },
             },
           };
@@ -882,22 +892,24 @@ export function VideoStage({
           const hls = new Hls({
             enableWorker: true,
             lowLatencyMode: false,
-            backBufferLength: 24,
-            maxBufferLength: 32,
-            maxMaxBufferLength: 60,
-            maxBufferHole: 0.5,
+            backBufferLength: 30,
+            maxBufferLength: 45,
+            maxMaxBufferLength: 90,
+            maxBufferHole: 0.8,
+            highBufferWatchdogPeriod: 3,
+            nudgeMaxRetry: 5,
             abrEwmaDefaultEstimate: 18_000_000,
-            abrBandWidthFactor: 0.95,
-            abrBandWidthUpFactor: 0.85,
-            manifestLoadingTimeOut: 12000,
-            manifestLoadingMaxRetry: 3,
-            manifestLoadingRetryDelay: 700,
-            levelLoadingTimeOut: 12000,
-            levelLoadingMaxRetry: 3,
-            levelLoadingRetryDelay: 700,
-            fragLoadingTimeOut: 16000,
-            fragLoadingMaxRetry: 5,
-            fragLoadingRetryDelay: 700,
+            abrBandWidthFactor: 0.92,
+            abrBandWidthUpFactor: 0.82,
+            manifestLoadingTimeOut: 15000,
+            manifestLoadingMaxRetry: 5,
+            manifestLoadingRetryDelay: 800,
+            levelLoadingTimeOut: 15000,
+            levelLoadingMaxRetry: 5,
+            levelLoadingRetryDelay: 800,
+            fragLoadingTimeOut: 20000,
+            fragLoadingMaxRetry: 8,
+            fragLoadingRetryDelay: 800,
             startFragPrefetch: true,
             capLevelToPlayerSize: false,
           });
@@ -983,7 +995,7 @@ export function VideoStage({
           hls.on(Hls.Events.ERROR, (_event, data) => {
             if (cancelled || !data.fatal) return;
 
-            if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveryTries < 3) {
+            if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveryTries < 4) {
               mediaRecoveryTries += 1;
               if (mediaRecoveryTries === 2) {
                 hls.swapAudioCodec();
@@ -1004,9 +1016,9 @@ export function VideoStage({
                 return;
               }
 
-              if (networkRecoveryTries < 3) {
+              if (networkRecoveryTries < 5) {
                 networkRecoveryTries += 1;
-                const delay = networkRecoveryTries === 1 ? 800 : networkRecoveryTries === 2 ? 1800 : 3200;
+                const delay = Math.min(5000, 900 * networkRecoveryTries);
                 setIsBuffering(true);
                 retryTimer = setTimeout(() => {
                   if (!cancelled && hlsRef.current) {
@@ -1049,7 +1061,7 @@ export function VideoStage({
       video.removeEventListener('waiting', onVideoWaiting);
       void cleanupEngines();
     };
-  }, [channel?.id, activeStreamKey, reloadNonce, activeEngine, useIframeSurface, tryFailoverOrError]);
+  }, [channel?.id, activeStreamKey, reloadNonce, activeEngine, useIframeSurface, autoPlayOnSelect, tryFailoverOrError]);
 
   const togglePlay = useCallback(() => {
     if (useClapprEngine && officialFrameRef.current?.contentWindow) {
@@ -1179,12 +1191,12 @@ export function VideoStage({
     <section
       ref={stageShellRef}
       id="broadcast-stage"
-      className={`overflow-hidden bg-[#0D0E17] border-y sm:border border-white/10 shadow-2xl shadow-black/60 ${
+      className={`overflow-hidden ${template.stageBg} border-y sm:border ${template.borderClass} shadow-2xl shadow-black/60 ${
         isFullscreen ? 'flex h-screen w-screen flex-col' : 'sm:rounded-2xl'
       }`}
     >
       {/* Smart TV Top Control Strip: Optional Back to TV Home + Numbered Server Buttons + Channel Tools */}
-      <div className="flex flex-col gap-2 bg-[#0F111D] px-3 py-2 border-b border-white/8 lg:flex-row lg:items-center lg:justify-between">
+      <div className={`flex flex-col gap-2 ${template.surfaceBg} px-3 py-2 border-b ${template.borderClass} lg:flex-row lg:items-center lg:justify-between`}>
         <div className="flex w-full min-w-0 items-center gap-2 lg:w-auto lg:flex-1">
           {onBackToHome && (
             <button
@@ -1235,9 +1247,9 @@ export function VideoStage({
                     data-server-btn="true"
                     title={`${src.label}${src.qualityTag ? ` · ${src.qualityTag}` : ''}`}
                     onClick={() => onSelectSource(idx)}
-                    className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border pl-3 pr-1.5 py-1 text-xs font-bold transition-all duration-150 min-h-[38px] focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 focus-visible:scale-[1.03] ${
+                    className={`ui-moment-btn flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border pl-3 pr-1.5 py-1 text-xs font-bold transition-all duration-150 min-h-[38px] focus:outline-none focus-visible:ring-2 ${accent.ring} focus-visible:scale-[1.03] ${
                       selected
-                        ? 'border-violet-400 bg-violet-600 text-white shadow-md shadow-violet-950/70'
+                        ? `${accent.border} ${accent.solidBg} text-white shadow-md shadow-black/60`
                         : 'border-white/12 bg-white/6 text-slate-200 hover:border-white/30 hover:bg-white/12 hover:text-white'
                     }`}
                   >
@@ -1353,9 +1365,9 @@ export function VideoStage({
             <button
               type="button"
               onClick={() => handleSelectEngine('auto')}
-              className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-[11px] font-bold transition-colors ${
+              className={`ui-moment-btn shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-[11px] font-bold transition-colors ${
                 preferredEngine === 'auto'
-                  ? 'bg-violet-600 text-white'
+                  ? `${accent.solidBg} text-white`
                   : 'bg-white/6 text-slate-300 hover:bg-white/12 hover:text-white'
               }`}
             >
@@ -1370,11 +1382,11 @@ export function VideoStage({
                   key={eng}
                   type="button"
                   onClick={() => handleSelectEngine(eng)}
-                  className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-[11px] font-semibold transition-colors ${
+                  className={`ui-moment-btn shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-[11px] font-semibold transition-colors ${
                     isManuallySelected
-                      ? 'bg-violet-600 text-white'
+                      ? `${accent.solidBg} text-white`
                       : isRunning
-                        ? 'border border-violet-400/50 bg-violet-500/15 text-violet-200'
+                        ? `border ${accent.border} ${accent.softBg} ${accent.textLight}`
                         : 'bg-white/6 text-slate-300 hover:bg-white/12 hover:text-white'
                   }`}
                 >
@@ -1502,30 +1514,47 @@ export function VideoStage({
           />
         )}
 
-        {/* Persistent Site Watermark Logo Overlay (Top-Right default, works on ALL player engines & fullscreen) */}
+        {/* Persistent Site Watermark Logo Overlay (Custom X/Y + 8 Animated Packs, works on ALL player engines & fullscreen) */}
         {(siteConfig?.watermarkEnabled ?? true) && !watermarkFailed && (
           <div
             data-player-watermark="true"
-            style={{ opacity: siteConfig?.watermarkOpacity ?? 0.85 }}
-            className={`pointer-events-none select-none absolute z-40 flex items-center gap-2 rounded-xl bg-black/35 backdrop-blur-[2px] border border-white/10 p-1 sm:p-1.5 shadow-lg shadow-black/50 ${getWatermarkPositionClass(
+            style={{
+              opacity: siteConfig?.watermarkOpacity ?? 0.9,
+              ...(siteConfig?.watermarkPosition === 'custom'
+                ? {
+                    left: `${Math.max(4, Math.min(96, siteConfig.watermarkX ?? 93))}%`,
+                    top: `${Math.max(4, Math.min(96, siteConfig.watermarkY ?? 8))}%`,
+                    transform: 'translate(-50%, -50%)',
+                  }
+                : undefined),
+            }}
+            className={`pointer-events-none select-none absolute z-40 ${getWatermarkPositionClass(
               siteConfig?.watermarkPosition || 'top-right'
             )}`}
           >
-            <img
-              src={siteConfig?.watermarkUrl || siteConfig?.logoUrl || DEFAULT_WATERMARK_LOGO}
-              alt={siteConfig?.siteName || 'ميمي'}
-              referrerPolicy="no-referrer"
-              onError={() => setWatermarkFailed(true)}
-              className={`${getWatermarkSizeClass(
-                siteConfig?.watermarkSize || 'md'
-              )} rounded-lg object-cover shrink-0`}
-            />
-            <span
-              dir="ltr"
-              className="hidden sm:inline font-display text-[11px] font-extrabold tracking-wide text-white/95 pl-1 drop-shadow whitespace-nowrap"
+            <div
+              className={`relative flex items-center gap-2 rounded-xl bg-black/35 backdrop-blur-[2px] border border-white/12 p-1 sm:p-1.5 shadow-lg shadow-black/50 wm-anim-${
+                siteConfig?.watermarkAnimation || 'shine'
+              }`}
             >
-              {siteConfig?.siteBrandTag || 'MEMI'}
-            </span>
+              <img
+                src={siteConfig?.watermarkUrl || siteConfig?.logoUrl || DEFAULT_WATERMARK_LOGO}
+                alt={siteConfig?.siteName || 'ميمي'}
+                referrerPolicy="no-referrer"
+                onError={() => setWatermarkFailed(true)}
+                className={`${getWatermarkSizeClass(
+                  siteConfig?.watermarkSize || 'md'
+                )} rounded-lg object-cover shrink-0`}
+              />
+              {(siteConfig?.watermarkShowLabel ?? true) && (
+                <span
+                  dir="ltr"
+                  className="hidden sm:inline font-display text-[11px] font-extrabold tracking-wide text-white/95 pl-1 drop-shadow whitespace-nowrap"
+                >
+                  {siteConfig?.siteBrandTag || 'MEMI'}
+                </span>
+              )}
+            </div>
           </div>
         )}
 

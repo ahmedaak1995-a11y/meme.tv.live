@@ -1,4 +1,4 @@
-import type { AccentPreset } from '../types/config';
+import type { AccentPreset, SiteTemplateId } from '../types/config';
 
 export interface AccentPalette {
   id: AccentPreset;
@@ -11,6 +11,24 @@ export interface AccentPalette {
   ring: string;
   text: string;
   textLight: string;
+}
+
+export interface SiteTemplateDef {
+  id: SiteTemplateId;
+  name: string;
+  description: string;
+  defaultAccent: AccentPreset;
+  previewGradient: string;
+  pageBg: string;
+  railBg: string;
+  headerBg: string;
+  surfaceBg: string;
+  cardBg: string;
+  cardHoverBg: string;
+  borderClass: string;
+  heroScrim: string;
+  stageBg: string;
+  glassClass: string;
 }
 
 export const ACCENT_PALETTES: Record<AccentPreset, AccentPalette> = {
@@ -76,6 +94,98 @@ export const ACCENT_PALETTES: Record<AccentPreset, AccentPalette> = {
   },
 };
 
+export const SITE_TEMPLATES: Record<SiteTemplateId, SiteTemplateDef> = {
+  'android-tv': {
+    id: 'android-tv',
+    name: 'Android TV',
+    description: 'تصميم تلفزيون أندرويد عصري ببطاقات عريضة وحركات سلسة.',
+    defaultAccent: 'violet',
+    previewGradient: 'linear-gradient(135deg, #0b0c18 0%, #261b4d 60%, #7c3aed 100%)',
+    pageBg: 'bg-[#080910]',
+    railBg: 'bg-[#0B0C15]',
+    headerBg: 'bg-[#080910]/95',
+    surfaceBg: 'bg-[#0F111E]',
+    cardBg: 'bg-[#10121E]',
+    cardHoverBg: 'hover:bg-[#171A2B]',
+    borderClass: 'border-white/10',
+    heroScrim: 'from-[#080910] via-[#080910]/65 to-transparent',
+    stageBg: 'bg-[#0D0E17]',
+    glassClass: '',
+  },
+  'tod-cinema': {
+    id: 'tod-cinema',
+    name: 'TOD Sports Cinema',
+    description: 'أجواء الملاعب الرياضية باللون الأسود العميق والأخضر الرياضي.',
+    defaultAccent: 'emerald',
+    previewGradient: 'linear-gradient(135deg, #050a09 0%, #0d2b24 60%, #10b981 100%)',
+    pageBg: 'bg-[#040908]',
+    railBg: 'bg-[#060E0C]',
+    headerBg: 'bg-[#040908]/95',
+    surfaceBg: 'bg-[#0A1512]',
+    cardBg: 'bg-[#0B1714]',
+    cardHoverBg: 'hover:bg-[#122621]',
+    borderClass: 'border-emerald-400/15',
+    heroScrim: 'from-[#040908] via-[#040908]/68 to-transparent',
+    stageBg: 'bg-[#081210]',
+    glassClass: '',
+  },
+  'apple-glass': {
+    id: 'apple-glass',
+    name: 'Spatial Glass',
+    description: 'واجهات زجاجية شفافة فاخرة بلمسة ضبابية وإطارات ناعمة.',
+    defaultAccent: 'cyan',
+    previewGradient: 'linear-gradient(135deg, #0c1220 0%, #162a3e 55%, #06b6d4 100%)',
+    pageBg: 'bg-[#090F1A]',
+    railBg: 'bg-[#0D1524]/80 backdrop-blur-xl',
+    headerBg: 'bg-[#0D1524]/75 backdrop-blur-xl',
+    surfaceBg: 'bg-white/[0.05] backdrop-blur-xl',
+    cardBg: 'bg-white/[0.045] backdrop-blur-md',
+    cardHoverBg: 'hover:bg-white/[0.1]',
+    borderClass: 'border-white/15',
+    heroScrim: 'from-[#090F1A] via-[#090F1A]/60 to-transparent',
+    stageBg: 'bg-[#0C1423]/90 backdrop-blur-xl',
+    glassClass: 'backdrop-blur-xl',
+  },
+  'stadium-gold': {
+    id: 'stadium-gold',
+    name: 'Stadium VIP Gold',
+    description: 'قالب فاخر بلمسات ذهبية دافئة وتباين سينمائي للمباريات الكبرى.',
+    defaultAccent: 'amber',
+    previewGradient: 'linear-gradient(135deg, #0d0b08 0%, #2b2110 55%, #d97706 100%)',
+    pageBg: 'bg-[#0B0907]',
+    railBg: 'bg-[#100D09]',
+    headerBg: 'bg-[#0B0907]/95',
+    surfaceBg: 'bg-[#15110C]',
+    cardBg: 'bg-[#16120C]',
+    cardHoverBg: 'hover:bg-[#221B12]',
+    borderClass: 'border-amber-400/18',
+    heroScrim: 'from-[#0B0907] via-[#0B0907]/68 to-transparent',
+    stageBg: 'bg-[#110E0A]',
+    glassClass: '',
+  },
+  'neon-arena': {
+    id: 'neon-arena',
+    name: 'Neon Arena',
+    description: 'حيوية رياضية بإضاءات نيون خفيفة وتفاعل حركي بارز للبطاقات.',
+    defaultAccent: 'rose',
+    previewGradient: 'linear-gradient(135deg, #0a0616 0%, #2d1236 55%, #e11d48 100%)',
+    pageBg: 'bg-[#090613]',
+    railBg: 'bg-[#0E091C]',
+    headerBg: 'bg-[#090613]/95',
+    surfaceBg: 'bg-[#130C24]',
+    cardBg: 'bg-[#140D26]',
+    cardHoverBg: 'hover:bg-[#21153D]',
+    borderClass: 'border-rose-400/18',
+    heroScrim: 'from-[#090613] via-[#090613]/65 to-transparent',
+    stageBg: 'bg-[#0E081B]',
+    glassClass: '',
+  },
+};
+
 export function getAccentPalette(preset?: AccentPreset): AccentPalette {
   return ACCENT_PALETTES[preset || 'violet'] || ACCENT_PALETTES.violet;
+}
+
+export function getSiteTemplate(id?: SiteTemplateId): SiteTemplateDef {
+  return SITE_TEMPLATES[id || 'android-tv'] || SITE_TEMPLATES['android-tv'];
 }

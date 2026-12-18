@@ -60,9 +60,10 @@ export interface BroadcastChannel {
 }
 
 export interface ChannelStreamsPayload {
-  channel: BroadcastChannel;
+  channel?: BroadcastChannel;
   sources: StreamSource[];
   updatedAt: string;
+  cached?: boolean;
 }
 
 export interface SyncStatus {

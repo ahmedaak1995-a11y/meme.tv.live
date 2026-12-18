@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   Activity,
   ArrowRight,
@@ -9,21 +9,25 @@ import {
   Layers,
   Lock,
   LogOut,
+  Move,
   Palette,
   Pin,
   Plus,
   Radio,
   RefreshCw,
+  RotateCcw,
   Save,
+  Search,
   Server,
   Shield,
   SlidersHorizontal,
   Sparkles,
   Trash2,
   Tv,
+  Upload,
   Wifi,
 } from 'lucide-react';
-import type { BroadcastTopic, PlayerEngineId } from '../types/broadcast';
+import type { BroadcastChannel, BroadcastTopic, PlayerEngineId } from '../types/broadcast';
 import type {
   AccentPreset,
   AdminSiteConfig,
@@ -32,10 +36,12 @@ import type {
   ExtraServerEntry,
   PublicSiteConfig,
   QualityCapOption,
+  SiteTemplateId,
+  WatermarkAnimation,
   WatermarkPosition,
   WatermarkSize,
 } from '../types/config';
-import { ACCENT_PALETTES, getAccentPalette } from '../utils/accentTheme';
+import { ACCENT_PALETTES, SITE_TEMPLATES, getAccentPalette } from '../utils/accentTheme';
 
 interface AdminPanelProps {
   onExit: () => void;
@@ -72,16 +78,29 @@ const ENGINE_OPTIONS: Array<{ id: PlayerEngineId; label: string }> = [
 ];
 
 const POSITION_OPTIONS: Array<{ id: WatermarkPosition; label: string }> = [
-  { id: 'top-right', label: 'أعلى اليمين (موصى به)' },
+  { id: 'top-right', label: 'أعلى اليمين' },
   { id: 'top-left', label: 'أعلى اليسار' },
   { id: 'bottom-right', label: 'أسفل اليمين' },
   { id: 'bottom-left', label: 'أسفل اليسار' },
+  { id: 'center', label: 'المنتصف' },
+  { id: 'custom', label: 'موضع حر (اسحب أو X/Y)' },
 ];
 
 const SIZE_OPTIONS: Array<{ id: WatermarkSize; label: string }> = [
   { id: 'sm', label: 'صغير' },
   { id: 'md', label: 'متوسط' },
   { id: 'lg', label: 'كبير' },
+];
+
+const ANIMATION_PACKS: Array<{ id: WatermarkAnimation; label: string; desc: string }> = [
+  { id: 'none', label: 'ثابت', desc: 'بدون حركة' },
+  { id: 'shine', label: 'لمعة تلفزيونية', desc: 'بريق عابر احترافي' },
+  { id: 'pulse', label: 'نبض ناعم', desc: 'تكبير وتصغير هادئ' },
+  { id: 'float', label: 'طفو انسيابي', desc: 'حركة عائمة خفيفة' },
+  { id: 'glow', label: 'توهّج مباشر', desc: 'هالة مضيئة حول الشعار' },
+  { id: 'bounce', label: 'قفزة مرنة', desc: 'ارتداد رياضي نشط' },
+  { id: 'tv-bug', label: 'ختم القنوات', desc: 'إشارة بث رسمية متقطعة' },
+  { id: 'sweep', label: 'حزمة ماسية', desc: 'طفو + توهّج + لمعة' },
 ];
 
 const QUALITY_CAP_OPTIONS: Array<{ id: QualityCapOption; label: string }> = [
@@ -100,6 +119,10 @@ function previewPosClass(pos: WatermarkPosition): string {
       return 'bottom-3 right-3';
     case 'bottom-left':
       return 'bottom-3 left-3';
+    case 'center':
+      return 'top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2';
+    case 'custom':
+      return '';
     case 'top-right':
     default:
       return 'top-3 right-3';
@@ -157,8 +180,19 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
   const [extraFormat, setExtraFormat] = useState<'hls' | 'dash' | 'audio' | 'iframe'>('hls');
   const [extraTag, setExtraTag] = useState('HD');
 
-  // Featured ID quick input
+  // Featured ID quick input & curation browsers
   const [featuredInput, setFeaturedInput] = useState('');
+  const [topicSearch, setTopicSearch] = useState('');
+  const [browseTopicId, setBrowseTopicId] = useState('bein_sport');
+  const [browseChannels, setBrowseChannels] = useState<BroadcastChannel[]>([]);
+  const [loadingBrowseChannels, setLoadingBrowseChannels] = useState(false);
+  const [channelSearch, setChannelSearch] = useState('');
+
+  // Watermark upload & free-drag preview refs
+  const previewBoxRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const draggingWmRef = useRef(false);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
 
   const showToast = useCallback((kind: 'ok' | 'err', text: string) => {
     setNotice({ kind, text });
@@ -207,6 +241,24 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
     }
   }, [token, authHeaders]);
 
+  const loadChannelsForCuration = useCallback(async (topicId: string) => {
+    if (!topicId) return;
+    setLoadingBrowseChannels(true);
+    try {
+      const res = await fetch(
+        `/api/channels?topic=${encodeURIComponent(topicId)}&type=tv&lang=ar`
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { channels: BroadcastChannel[] };
+        setBrowseChannels(data.channels || []);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setLoadingBrowseChannels(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (!token) return;
     void loadTopicsList();
@@ -215,6 +267,12 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
     }, crawler?.running ? 2000 : 10000);
     return () => window.clearInterval(timer);
   }, [token, crawler?.running, refreshCrawler, loadTopicsList]);
+
+  useEffect(() => {
+    if (token && tab === 'curation' && browseTopicId) {
+      void loadChannelsForCuration(browseTopicId);
+    }
+  }, [token, tab, browseTopicId, loadChannelsForCuration]);
 
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
@@ -273,22 +331,31 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
         siteName: config.siteName,
         siteBrandTag: config.siteBrandTag,
         siteSubtitle: config.siteSubtitle,
+        copyrightText: config.copyrightText,
         logoUrl: config.logoUrl,
         splashEnabled: config.splashEnabled,
         splashPosterUrl: config.splashPosterUrl,
         splashDurationMs: config.splashDurationMs,
         heroTitle: config.heroTitle,
         heroSubtitle: config.heroSubtitle,
+        siteTemplate: config.siteTemplate,
         accentPreset: config.accentPreset,
+        motionEnabled: config.motionEnabled,
         watermarkEnabled: config.watermarkEnabled,
         watermarkUrl: config.watermarkUrl,
         watermarkPosition: config.watermarkPosition,
+        watermarkX: config.watermarkX,
+        watermarkY: config.watermarkY,
         watermarkOpacity: config.watermarkOpacity,
         watermarkSize: config.watermarkSize,
+        watermarkAnimation: config.watermarkAnimation,
+        watermarkShowLabel: config.watermarkShowLabel,
         defaultEngine: config.defaultEngine,
         smartAbrEnabled: config.smartAbrEnabled,
         maxQualityCap: config.maxQualityCap,
         autoFailoverEnabled: config.autoFailoverEnabled,
+        lockPlayingStream: config.lockPlayingStream,
+        autoPlayOnSelect: config.autoPlayOnSelect,
         defaultMuted: config.defaultMuted,
         fgCode: config.fgCode,
         autoAcceptTerms: config.autoAcceptTerms,
@@ -503,6 +570,85 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       setSaving(false);
     }
   };
+
+  const handleUploadLogoFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !token || !config) return;
+    if (file.size > 2 * 1024 * 1024) {
+      showToast('err', 'الحد الأقصى لحجم الصورة هو 2 ميجابايت');
+      return;
+    }
+    setUploadingLogo(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('تعذر قراءة الملف'));
+        reader.readAsDataURL(file);
+      });
+      const res = await fetch('/api/admin/upload-logo', {
+        method: 'POST',
+        headers: authHeaders(token),
+        body: JSON.stringify({ dataUrl }),
+      });
+      const data = (await res.json()) as { url?: string; error?: string };
+      if (!res.ok || !data.url) {
+        showToast('err', data.error || 'تعذر رفع الشعار');
+        return;
+      }
+      setConfig({ ...config, watermarkUrl: data.url, watermarkEnabled: true });
+      showToast('ok', 'تم رفع الشعار بنجاح — اضغط حفظ إعدادات الشعار لتطبيقه');
+    } catch {
+      showToast('err', 'حدث خطأ أثناء رفع الصورة');
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
+
+  const updateWmFromPointer = (clientX: number, clientY: number) => {
+    if (!previewBoxRef.current || !config) return;
+    const rect = previewBoxRef.current.getBoundingClientRect();
+    const xPct = Math.max(4, Math.min(96, ((clientX - rect.left) / Math.max(1, rect.width)) * 100));
+    const yPct = Math.max(4, Math.min(96, ((clientY - rect.top) / Math.max(1, rect.height)) * 100));
+    setConfig({
+      ...config,
+      watermarkPosition: 'custom',
+      watermarkX: Number(xPct.toFixed(1)),
+      watermarkY: Number(yPct.toFixed(1)),
+    });
+  };
+
+  const handlePreviewPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    draggingWmRef.current = true;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    updateWmFromPointer(e.clientX, e.clientY);
+  };
+
+  const handlePreviewPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!draggingWmRef.current) return;
+    updateWmFromPointer(e.clientX, e.clientY);
+  };
+
+  const handlePreviewPointerUp = () => {
+    draggingWmRef.current = false;
+  };
+
+  const filteredCurationTopics = useMemo(() => {
+    const q = topicSearch.trim().toLowerCase();
+    if (!q) return topics;
+    return topics.filter(
+      (t) => t.name.toLowerCase().includes(q) || t.id.toLowerCase().includes(q)
+    );
+  }, [topics, topicSearch]);
+
+  const filteredBrowseChannels = useMemo(() => {
+    const q = channelSearch.trim().toLowerCase();
+    if (!q) return browseChannels;
+    return browseChannels.filter(
+      (c) => c.name.toLowerCase().includes(q) || c.id.toLowerCase().includes(q)
+    );
+  }, [browseChannels, channelSearch]);
 
   const toggleInArray = (list: string[], id: string): string[] =>
     list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
@@ -876,9 +1022,10 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                 <span className="font-bold text-slate-300">رابط شعار المنصة (الأيقونة)</span>
                 <input
                   type="text"
+                  dir="ltr"
                   value={config.logoUrl}
                   onChange={(e) => setConfig({ ...config, logoUrl: e.target.value })}
-                  className="w-full rounded-xl border border-white/12 bg-[#080910] px-3.5 py-2.5 text-sm text-white"
+                  className="w-full rounded-xl border border-white/12 bg-[#080910] px-3.5 py-2.5 text-sm text-white text-left font-mono-num"
                 />
               </label>
 
@@ -886,9 +1033,10 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                 <span className="font-bold text-slate-300">رابط بوستر شاشة الدخول والواجهة الرئيسية</span>
                 <input
                   type="text"
+                  dir="ltr"
                   value={config.splashPosterUrl}
                   onChange={(e) => setConfig({ ...config, splashPosterUrl: e.target.value })}
-                  className="w-full rounded-xl border border-white/12 bg-[#080910] px-3.5 py-2.5 text-sm text-white"
+                  className="w-full rounded-xl border border-white/12 bg-[#080910] px-3.5 py-2.5 text-sm text-white text-left font-mono-num"
                 />
               </label>
 
@@ -928,6 +1076,64 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                   className="w-full rounded-xl border border-white/12 bg-[#080910] px-3.5 py-2.5 text-sm text-white"
                 />
               </label>
+              <label className="space-y-1.5 sm:col-span-2">
+                <span className="font-bold text-slate-300">حقوق الموقع (التذييل)</span>
+                <input
+                  type="text"
+                  value={config.copyrightText || '© 2027 ميمي - MEMI · جميع الحقوق محفوظة'}
+                  onChange={(e) => setConfig({ ...config, copyrightText: e.target.value })}
+                  className="w-full rounded-xl border border-white/12 bg-[#080910] px-3.5 py-2.5 text-sm text-white"
+                />
+              </label>
+            </div>
+
+            {/* 5 Switchable Site Templates */}
+            <div className="space-y-2.5">
+              <div className="text-xs font-bold text-slate-300">
+                قالب مظهر المنصة (5 قوالب احترافية جاهزة)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {(Object.keys(SITE_TEMPLATES) as SiteTemplateId[]).map((tplId) => {
+                  const tpl = SITE_TEMPLATES[tplId];
+                  const active = (config.siteTemplate || 'android-tv') === tplId;
+                  return (
+                    <button
+                      key={tplId}
+                      type="button"
+                      onClick={() =>
+                        setConfig({
+                          ...config,
+                          siteTemplate: tplId,
+                          accentPreset: tpl.defaultAccent,
+                        })
+                      }
+                      className={`group rounded-2xl border p-3 text-right transition-all ${
+                        active
+                          ? 'border-white bg-white/10 ring-2 ring-white/40'
+                          : 'border-white/10 bg-white/[0.03] hover:border-white/25'
+                      }`}
+                    >
+                      <div
+                        className="mb-2.5 h-16 w-full rounded-xl border border-white/15"
+                        style={{ background: tpl.previewGradient }}
+                      />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-display text-xs font-extrabold text-white">
+                          {tpl.name}
+                        </span>
+                        {active && (
+                          <span className="rounded-md bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                            مفعّل
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-400 leading-relaxed">
+                        {tpl.description}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="space-y-2">
@@ -958,15 +1164,29 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
               </div>
             </div>
 
-            <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
-              <input
-                type="checkbox"
-                checked={config.splashEnabled}
-                onChange={(e) => setConfig({ ...config, splashEnabled: e.target.checked })}
-                className="h-4 w-4 accent-violet-500"
-              />
-              <span className="font-bold text-slate-200">تفعيل شاشة الدخول الترحيبية</span>
-            </label>
+            <div className="flex flex-wrap gap-5 text-xs">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.splashEnabled}
+                  onChange={(e) => setConfig({ ...config, splashEnabled: e.target.checked })}
+                  className="h-4 w-4 accent-violet-500"
+                />
+                <span className="font-bold text-slate-200">تفعيل شاشة الدخول الترحيبية</span>
+              </label>
+
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.motionEnabled ?? true}
+                  onChange={(e) => setConfig({ ...config, motionEnabled: e.target.checked })}
+                  className="h-4 w-4 accent-violet-500"
+                />
+                <span className="font-bold text-slate-200">
+                  تفعيل المؤثرات الحركية التفاعلية (UI Moments)
+                </span>
+              </label>
+            </div>
 
             <div>
               <button
@@ -976,56 +1196,105 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                 className={`inline-flex items-center gap-2 rounded-xl ${accent.solidBg} ${accent.solidHover} px-5 py-2.5 text-xs font-extrabold text-white`}
               >
                 <Save className="h-4 w-4" />
-                <span>حفظ الهوية والمظهر</span>
+                <span>حفظ الهوية والقالب</span>
               </button>
             </div>
           </div>
         )}
 
-        {/* TAB 3: Player Watermark Logo */}
+        {/* TAB 3: Player Watermark Logo (Upload + Free Drag + 8 Animated Packs) */}
         {tab === 'watermark' && (
           <div className="rounded-2xl border border-white/10 bg-[#0F111E] p-5 sm:p-6 space-y-5">
-            <div>
-              <h2 className="font-display text-xl font-extrabold text-white">
-                شعار المشغل المائي (Watermark)
-              </h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                يظهر الشعار فوق جميع المشغلات (HLS.js، Shaka، Clappr، Web، Embed) وفي وضع ملء الشاشة وعلى جميع الأجهزة.
-              </p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-xl font-extrabold text-white">
+                  شعار المشغل المائي والحزم المتحركة
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  ارفع شعارك مباشرة، واسحبه بحرية داخل المعاينة لتحديد مكانه الدقيق مع اختيار حزمة الحركة المناسبة.
+                </p>
+              </div>
+              <div>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  onChange={(e) => void handleUploadLogoFile(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={uploadingLogo}
+                  onClick={() => fileInputRef.current?.click()}
+                  className={`inline-flex items-center gap-2 rounded-xl ${accent.solidBg} ${accent.solidHover} px-4 py-2.5 text-xs font-extrabold text-white disabled:opacity-60`}
+                >
+                  <Upload className="h-4 w-4" />
+                  <span>{uploadingLogo ? 'جارٍ الرفع...' : 'رفع شعار جديد (PNG/JPG/WebP/GIF)'}</span>
+                </button>
+              </div>
             </div>
 
-            {/* Live 16:9 Preview */}
-            <div className="relative aspect-video w-full max-w-xl overflow-hidden rounded-2xl border border-white/15 bg-gradient-to-br from-[#171929] via-[#0C0E18] to-[#05060B]">
-              <div className="absolute inset-0 flex items-center justify-center text-xs text-slate-500">
-                معاينة حية لموقع شعار الموقع داخل المشغل
+            {/* Interactive Live 16:9 Drag-and-Drop Preview */}
+            <div
+              ref={previewBoxRef}
+              onPointerDown={handlePreviewPointerDown}
+              onPointerMove={handlePreviewPointerMove}
+              onPointerUp={handlePreviewPointerUp}
+              onPointerCancel={handlePreviewPointerUp}
+              className="relative aspect-video w-full max-w-2xl cursor-crosshair select-none touch-none overflow-hidden rounded-2xl border border-white/15 bg-gradient-to-br from-[#171929] via-[#0C0E18] to-[#05060B]"
+            >
+              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 text-center text-xs text-slate-500">
+                <Move className="h-5 w-5 opacity-60" />
+                <span>انقر أو اسحب في أي مكان داخل الإطار لتحريك الشعار بحرية</span>
+                <span className="font-mono-num text-[11px] text-slate-400">
+                  X: {config.watermarkX ?? 93}% · Y: {config.watermarkY ?? 8}%
+                </span>
               </div>
               {config.watermarkEnabled && (
                 <div
-                  style={{ opacity: config.watermarkOpacity }}
-                  className={`absolute flex items-center gap-1.5 rounded-xl bg-black/40 border border-white/15 p-1.5 backdrop-blur-sm ${previewPosClass(
+                  style={{
+                    opacity: config.watermarkOpacity,
+                    ...(config.watermarkPosition === 'custom'
+                      ? {
+                          left: `${Math.max(4, Math.min(96, config.watermarkX ?? 93))}%`,
+                          top: `${Math.max(4, Math.min(96, config.watermarkY ?? 8))}%`,
+                          transform: 'translate(-50%, -50%)',
+                        }
+                      : undefined),
+                  }}
+                  className={`pointer-events-none absolute ${previewPosClass(
                     config.watermarkPosition
                   )}`}
                 >
-                  <img
-                    src={config.watermarkUrl || config.logoUrl}
-                    alt={config.siteName}
-                    className={`${previewSizeClass(config.watermarkSize)} rounded-lg object-cover`}
-                  />
-                  <span className="font-display text-xs font-extrabold text-white pl-1">
-                    {config.siteBrandTag}
-                  </span>
+                  <div
+                    className={`relative flex items-center gap-1.5 rounded-xl bg-black/45 border border-white/15 p-1.5 backdrop-blur-sm wm-anim-${
+                      config.watermarkAnimation || 'shine'
+                    }`}
+                  >
+                    <img
+                      src={config.watermarkUrl || config.logoUrl}
+                      alt={config.siteName}
+                      className={`${previewSizeClass(config.watermarkSize)} rounded-lg object-cover`}
+                    />
+                    {(config.watermarkShowLabel ?? true) && (
+                      <span dir="ltr" className="font-display text-xs font-extrabold text-white pl-1 whitespace-nowrap">
+                        {config.siteBrandTag}
+                      </span>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
               <label className="space-y-1.5 sm:col-span-2">
-                <span className="font-bold text-slate-300">رابط صورة شعار المشغل</span>
+                <span className="font-bold text-slate-300">رابط صورة الشعار (يتحدث تلقائياً عند الرفع)</span>
                 <input
                   type="text"
+                  dir="ltr"
                   value={config.watermarkUrl}
                   onChange={(e) => setConfig({ ...config, watermarkUrl: e.target.value })}
-                  className="w-full rounded-xl border border-white/12 bg-[#080910] px-3.5 py-2.5 text-sm text-white"
+                  className="w-full rounded-xl border border-white/12 bg-[#080910] px-3.5 py-2.5 text-sm text-white text-left font-mono-num"
                 />
               </label>
 
@@ -1069,6 +1338,48 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                 </select>
               </label>
 
+              <label className="space-y-1.5">
+                <span className="font-bold text-slate-300">
+                  الإحداثي الأفقي (X): {config.watermarkX ?? 93}%
+                </span>
+                <input
+                  type="range"
+                  min={4}
+                  max={96}
+                  step={0.5}
+                  value={config.watermarkX ?? 93}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      watermarkPosition: 'custom',
+                      watermarkX: Number.parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full accent-violet-500"
+                />
+              </label>
+
+              <label className="space-y-1.5">
+                <span className="font-bold text-slate-300">
+                  الإحداثي العمودي (Y): {config.watermarkY ?? 8}%
+                </span>
+                <input
+                  type="range"
+                  min={4}
+                  max={96}
+                  step={0.5}
+                  value={config.watermarkY ?? 8}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      watermarkPosition: 'custom',
+                      watermarkY: Number.parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full accent-violet-500"
+                />
+              </label>
+
               <label className="space-y-1.5 sm:col-span-2">
                 <span className="font-bold text-slate-300">
                   درجة الشفافية: {Math.round(config.watermarkOpacity * 100)}%
@@ -1090,15 +1401,56 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
               </label>
             </div>
 
-            <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
-              <input
-                type="checkbox"
-                checked={config.watermarkEnabled}
-                onChange={(e) => setConfig({ ...config, watermarkEnabled: e.target.checked })}
-                className="h-4 w-4 accent-violet-500"
-              />
-              <span className="font-bold text-slate-200">إظهار شعار الموقع فوق المشغلات</span>
-            </label>
+            {/* 8 Animated Watermark Packs */}
+            <div className="space-y-2.5">
+              <div className="text-xs font-bold text-slate-300">
+                حزم حركة الشعار المتحركة (تظهر مباشرة في المعاينة أعلاه)
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {ANIMATION_PACKS.map((pack) => {
+                  const active = (config.watermarkAnimation || 'shine') === pack.id;
+                  return (
+                    <button
+                      key={pack.id}
+                      type="button"
+                      onClick={() => setConfig({ ...config, watermarkAnimation: pack.id })}
+                      className={`rounded-xl border px-3 py-2.5 text-right transition-all ${
+                        active
+                          ? `${accent.border} ${accent.softBg} text-white`
+                          : 'border-white/10 bg-white/[0.03] text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">{pack.label}</div>
+                      <div className="text-[10px] text-slate-400 mt-0.5">{pack.desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-5 text-xs">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.watermarkEnabled}
+                  onChange={(e) => setConfig({ ...config, watermarkEnabled: e.target.checked })}
+                  className="h-4 w-4 accent-violet-500"
+                />
+                <span className="font-bold text-slate-200">إظهار شعار الموقع فوق المشغلات</span>
+              </label>
+
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.watermarkShowLabel ?? true}
+                  onChange={(e) =>
+                    setConfig({ ...config, watermarkShowLabel: e.target.checked })
+                  }
+                  className="h-4 w-4 accent-violet-500"
+                />
+                <span className="font-bold text-slate-200">إظهار اسم المنصة بجانب الشعار</span>
+              </label>
+            </div>
 
             <div>
               <button
@@ -1108,7 +1460,7 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                 className={`inline-flex items-center gap-2 rounded-xl ${accent.solidBg} ${accent.solidHover} px-5 py-2.5 text-xs font-extrabold text-white`}
               >
                 <Save className="h-4 w-4" />
-                <span>حفظ إعدادات الشعار</span>
+                <span>حفظ إعدادات الشعار والحركة</span>
               </button>
             </div>
           </div>
@@ -1166,6 +1518,30 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
               <label className="inline-flex items-center gap-2.5 cursor-pointer">
                 <input
                   type="checkbox"
+                  checked={config.lockPlayingStream ?? true}
+                  onChange={(e) => setConfig({ ...config, lockPlayingStream: e.target.checked })}
+                  className="h-4 w-4 accent-violet-500"
+                />
+                <span className="font-bold text-emerald-300">
+                  تثبيت البث وعدم التحديث أو تغيير السيرفر تلقائياً أثناء المشاهدة (موصى به)
+                </span>
+              </label>
+
+              <label className="inline-flex items-center gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.autoPlayOnSelect ?? true}
+                  onChange={(e) => setConfig({ ...config, autoPlayOnSelect: e.target.checked })}
+                  className="h-4 w-4 accent-violet-500"
+                />
+                <span className="font-bold text-slate-200">
+                  التشغيل المباشر فور اختيار أي قناة بدون خطوات إضافية
+                </span>
+              </label>
+
+              <label className="inline-flex items-center gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
                   checked={config.smartAbrEnabled}
                   onChange={(e) => setConfig({ ...config, smartAbrEnabled: e.target.checked })}
                   className="h-4 w-4 accent-violet-500"
@@ -1183,7 +1559,7 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                   className="h-4 w-4 accent-violet-500"
                 />
                 <span className="font-bold text-slate-200">
-                  التبديل الصامت التلقائي للسيرفر التالي عند انقطاع البث
+                  التبديل الصامت التلقائي للسيرفر التالي فقط عند انقطاع البث الفعلي
                 </span>
               </label>
 
@@ -1212,37 +1588,71 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
           </div>
         )}
 
-        {/* TAB 5: Curation (Topics & Featured Channels) */}
+        {/* TAB 5: Curation — Easy Delete/Restore for Topics AND Live Channels */}
         {tab === 'curation' && (
           <div className="space-y-5">
+            {/* Section 1: Topics / Bouquets Delete & Pin */}
             <div className="rounded-2xl border border-white/10 bg-[#0F111E] p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-display text-lg font-extrabold text-white">
-                  إدارة الباقات والظهور
-                </h2>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void handleSaveConfig()}
-                  className={`inline-flex items-center gap-1.5 rounded-xl ${accent.solidBg} ${accent.solidHover} px-4 py-2 text-xs font-extrabold text-white`}
-                >
-                  <Save className="h-3.5 w-3.5" />
-                  <span>حفظ التغييرات</span>
-                </button>
+                <div>
+                  <h2 className="font-display text-lg font-extrabold text-white">
+                    إدارة وحذف الأقسام والباقات ({topics.length})
+                  </h2>
+                  <p className="text-[11px] text-slate-400">
+                    محذوف/مخفي حالياً: {config.hiddenTopicIds.length} باقة · اضغط حفظ لتطبيق التعديل فوراً
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {config.hiddenTopicIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setConfig({ ...config, hiddenTopicIds: [] })}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/6 px-3 py-2 text-xs font-bold text-slate-200 hover:bg-white/12"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>استعادة الكل</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleSaveConfig()}
+                    className={`inline-flex items-center gap-1.5 rounded-xl ${accent.solidBg} ${accent.solidHover} px-4 py-2 text-xs font-extrabold text-white`}
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    <span>حفظ التغييرات</span>
+                  </button>
+                </div>
               </div>
 
-              <label className="block max-w-xs space-y-1.5 text-xs">
-                <span className="font-bold text-slate-300">الباقة الافتراضية عند فتح المنصة</span>
-                <input
-                  type="text"
-                  value={config.defaultTopicId}
-                  onChange={(e) => setConfig({ ...config, defaultTopicId: e.target.value })}
-                  className="w-full rounded-xl border border-white/12 bg-[#080910] px-3 py-2 font-mono-num text-white"
-                />
-              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <label className="space-y-1.5">
+                  <span className="font-bold text-slate-300">الباقة الافتراضية عند فتح المنصة</span>
+                  <input
+                    type="text"
+                    value={config.defaultTopicId}
+                    onChange={(e) => setConfig({ ...config, defaultTopicId: e.target.value })}
+                    className="w-full rounded-xl border border-white/12 bg-[#080910] px-3 py-2 font-mono-num text-white"
+                  />
+                </label>
+
+                <label className="space-y-1.5">
+                  <span className="font-bold text-slate-300">بحث سريع في الأقسام</span>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="search"
+                      value={topicSearch}
+                      onChange={(e) => setTopicSearch(e.target.value)}
+                      placeholder="ابحث عن قسم لحذفه أو تثبيته..."
+                      className="w-full rounded-xl border border-white/12 bg-[#080910] py-2 pr-8 pl-3 text-white"
+                    />
+                  </div>
+                </label>
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-72 overflow-y-auto pt-1">
-                {topics.map((topic) => {
+                {filteredCurationTopics.map((topic) => {
                   const pinned = config.pinnedTopicIds.includes(topic.id);
                   const hidden = config.hiddenTopicIds.includes(topic.id);
                   return (
@@ -1250,11 +1660,13 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                       key={topic.id}
                       className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
                         hidden
-                          ? 'border-white/5 bg-white/[0.02] opacity-55'
+                          ? 'border-rose-500/25 bg-rose-500/[0.06] opacity-75'
                           : 'border-white/10 bg-white/[0.04]'
                       }`}
                     >
-                      <span className="truncate font-bold text-slate-100">{topic.name}</span>
+                      <span className={`truncate font-bold ${hidden ? 'line-through text-rose-200' : 'text-slate-100'}`}>
+                        {topic.name}
+                      </span>
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
@@ -1273,18 +1685,21 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                         </button>
                         <button
                           type="button"
-                          title={hidden ? 'إظهار الباقة' : 'إخفاء الباقة'}
+                          title={hidden ? 'استعادة القسم' : 'حذف / إخفاء القسم'}
                           onClick={() =>
                             setConfig({
                               ...config,
                               hiddenTopicIds: toggleInArray(config.hiddenTopicIds, topic.id),
                             })
                           }
-                          className={`rounded-lg p-1.5 ${
-                            hidden ? 'bg-rose-500/20 text-rose-300' : 'text-slate-400 hover:text-white'
+                          className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-bold ${
+                            hidden
+                              ? 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
+                              : 'bg-rose-500/15 text-rose-300 hover:bg-rose-500/25'
                           }`}
                         >
-                          {hidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                          {hidden ? <Eye className="h-3 w-3" /> : <Trash2 className="h-3 w-3" />}
+                          <span>{hidden ? 'استعادة' : 'حذف'}</span>
                         </button>
                       </div>
                     </div>
@@ -1293,6 +1708,186 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
               </div>
             </div>
 
+            {/* Section 2: Live Channels Browser & Delete / Restore / Feature */}
+            <div className="rounded-2xl border border-white/10 bg-[#0F111E] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-lg font-extrabold text-white">
+                    تصفح وحذف القنوات المباشرة
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    محذوف/مخفي حالياً: {config.hiddenChannelIds.length} قناة
+                  </p>
+                </div>
+                {config.hiddenChannelIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setConfig({ ...config, hiddenChannelIds: [] })}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/6 px-3 py-1.5 text-xs font-bold text-slate-200 hover:bg-white/12"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>استعادة كل القنوات</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <label className="space-y-1.5">
+                  <span className="font-bold text-slate-300">اختر القسم لاستعراض قنواته</span>
+                  <select
+                    value={browseTopicId}
+                    onChange={(e) => setBrowseTopicId(e.target.value)}
+                    className="w-full rounded-xl border border-white/12 bg-[#080910] px-3 py-2 text-white"
+                  >
+                    {topics.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.id})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="space-y-1.5">
+                  <span className="font-bold text-slate-300">بحث داخل القسم</span>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="search"
+                      value={channelSearch}
+                      onChange={(e) => setChannelSearch(e.target.value)}
+                      placeholder="ابحث باسم القناة..."
+                      className="w-full rounded-xl border border-white/12 bg-[#080910] py-2 pr-8 pl-3 text-white"
+                    />
+                  </div>
+                </label>
+              </div>
+
+              {loadingBrowseChannels ? (
+                <div className="py-6 text-center text-xs text-slate-400">
+                  جارٍ تحميل قنوات القسم...
+                </div>
+              ) : filteredBrowseChannels.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-500">
+                  لا توجد قنوات مطابقة في هذا القسم.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-80 overflow-y-auto pt-1">
+                  {filteredBrowseChannels.map((ch) => {
+                    const isHidden = config.hiddenChannelIds.includes(ch.id);
+                    const isFeatured = config.featuredChannelIds.includes(ch.id);
+                    return (
+                      <div
+                        key={ch.id}
+                        className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                          isHidden
+                            ? 'border-rose-500/25 bg-rose-500/[0.06] opacity-75'
+                            : 'border-white/10 bg-white/[0.04]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {ch.logoUrl ? (
+                            <img
+                              src={ch.logoUrl}
+                              alt=""
+                              className="h-6 w-6 rounded object-contain bg-black/40 shrink-0"
+                            />
+                          ) : (
+                            <Tv className="h-4 w-4 text-slate-400 shrink-0" />
+                          )}
+                          <span
+                            className={`truncate font-bold ${
+                              isHidden ? 'line-through text-rose-200' : 'text-slate-100'
+                            }`}
+                          >
+                            {ch.name}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            title={isFeatured ? 'إلغاء التمييز' : 'تمييز القناة'}
+                            onClick={() =>
+                              setConfig({
+                                ...config,
+                                featuredChannelIds: toggleInArray(config.featuredChannelIds, ch.id),
+                              })
+                            }
+                            className={`rounded-lg p-1.5 ${
+                              isFeatured
+                                ? 'bg-amber-500/20 text-amber-300'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            <Sparkles className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title={isHidden ? 'استعادة القناة' : 'حذف / إخفاء القناة'}
+                            onClick={() =>
+                              setConfig({
+                                ...config,
+                                hiddenChannelIds: toggleInArray(config.hiddenChannelIds, ch.id),
+                              })
+                            }
+                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-bold ${
+                              isHidden
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : 'bg-rose-500/15 text-rose-300 hover:bg-rose-500/25'
+                            }`}
+                          >
+                            {isHidden ? <EyeOff className="h-3 w-3" /> : <Trash2 className="h-3 w-3" />}
+                            <span>{isHidden ? 'استعادة' : 'حذف'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {config.hiddenChannelIds.length > 0 && (
+                <div className="border-t border-white/8 pt-3 space-y-2">
+                  <div className="text-[11px] font-bold text-slate-400">
+                    القنوات المحذوفة / المخفية (اضغط × للاستعادة):
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {config.hiddenChannelIds.map((id) => (
+                      <span
+                        key={id}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/25 bg-rose-500/10 px-2.5 py-1 font-mono-num text-[10px] text-rose-200"
+                      >
+                        <span>{id}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfig({
+                              ...config,
+                              hiddenChannelIds: config.hiddenChannelIds.filter((x) => x !== id),
+                            })
+                          }
+                          className="text-emerald-300 hover:text-emerald-200 font-bold"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="pt-1">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSaveConfig()}
+                  className={`inline-flex items-center gap-1.5 rounded-xl ${accent.solidBg} ${accent.solidHover} px-4 py-2 text-xs font-extrabold text-white`}
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  <span>حفظ تغييرات الأقسام والقنوات</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Section 3: Featured Channel IDs */}
             <div className="rounded-2xl border border-white/10 bg-[#0F111E] p-5 space-y-3">
               <h3 className="flex items-center gap-2 font-display text-sm font-bold text-white">
                 <Sparkles className="h-4 w-4 text-amber-400" />

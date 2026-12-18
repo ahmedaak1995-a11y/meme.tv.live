@@ -24,7 +24,7 @@ import type {
   StreamSource,
 } from './types/broadcast';
 import type { PublicSiteConfig } from './types/config';
-import { getAccentPalette } from './utils/accentTheme';
+import { getAccentPalette, getSiteTemplate } from './utils/accentTheme';
 
 const DEFAULT_FG_CODE = '232425';
 const STORAGE_FAVS_KEY = 'memi_favorites_v1';
@@ -113,6 +113,10 @@ export default function App() {
 
   const effectiveFgCode = siteConfig?.fgCode || DEFAULT_FG_CODE;
   const accent = getAccentPalette(siteConfig?.accentPreset);
+  const template = getSiteTemplate(siteConfig?.siteTemplate);
+  const motionEnabled = siteConfig?.motionEnabled ?? true;
+  const lockPlayingStream = siteConfig?.lockPlayingStream ?? true;
+  const copyrightText = siteConfig?.copyrightText || '© 2027 ميمي - MEMI · جميع الحقوق محفوظة';
   const siteName = siteConfig?.siteName || 'ميمي';
   const siteBrandTag = siteConfig?.siteBrandTag || 'MEMI';
   const brandIconSrc = siteConfig?.logoUrl || DEFAULT_APP_ICON_SRC;
@@ -265,7 +269,11 @@ export default function App() {
             }
             setActiveChannel((prev) =>
               prev && prev.id === channel.id
-                ? { ...prev, ...payload.channel, sources: payload.sources }
+                ? {
+                    ...prev,
+                    ...(payload.channel ? payload.channel : {}),
+                    sources: payload.sources,
+                  }
                 : prev
             );
           }
@@ -445,7 +453,8 @@ export default function App() {
       if (kind === 'tv' && tvScreen === 'home') {
         void loadHomeSwimlanes(true);
       }
-      if (tvScreen === 'player' && activeChannelRef.current) {
+      // Hard stream lock: never silently refresh or switch servers while a channel is actively playing
+      if (!lockPlayingStream && tvScreen === 'player' && activeChannelRef.current) {
         void selectChannel(activeChannelRef.current, true, true);
       }
     }, autoRefreshMs);
@@ -459,6 +468,7 @@ export default function App() {
     tvScreen,
     searchResults,
     autoRefreshMs,
+    lockPlayingStream,
     loadTopics,
     loadChannelsForTopic,
     loadHomeSwimlanes,
@@ -627,7 +637,7 @@ export default function App() {
         if (kind === 'tv') {
           await loadHomeSwimlanes(true);
         }
-        if (activeChannelRef.current && tvScreen === 'player') {
+        if (!lockPlayingStream && activeChannelRef.current && tvScreen === 'player') {
           await selectChannel(activeChannelRef.current, true, true);
         }
       }
@@ -798,7 +808,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-[#080910] text-slate-100 flex pb-16 md:pb-0">
+    <div className={`min-h-screen ${template.pageBg} text-slate-100 flex pb-16 md:pb-0 ${motionEnabled ? 'motion-enabled' : ''}`}>
       {showSplash && (siteConfig?.splashEnabled ?? true) && (
         <SplashScreen
           ready={!loadingTopics && !loadingChannels}
@@ -810,7 +820,7 @@ export default function App() {
       {/* Android TV / Smart TV Vertical Navigation Rail (Desktop & TV) */}
       <aside
         aria-label="قائمة التنقل الرئيسية"
-        className="hidden md:flex sticky top-0 h-screen w-[86px] shrink-0 flex-col items-center justify-between border-l border-white/8 bg-[#0B0C15] py-4 px-2 z-40"
+        className={`hidden md:flex sticky top-0 h-screen w-[86px] shrink-0 flex-col items-center justify-between border-l ${template.borderClass} ${template.railBg} py-4 px-2 z-40`}
       >
         <div className="flex flex-col items-center gap-4 w-full">
           {/* Brand Mark */}
@@ -846,7 +856,7 @@ export default function App() {
             <button
               type="button"
               onClick={handleGoHome}
-              className={`flex w-full flex-col items-center justify-center gap-1 rounded-2xl py-2.5 text-[11px] font-bold transition-all focus:outline-none focus-visible:ring-2 ${accent.ring} ${
+              className={`ui-moment-nav flex w-full flex-col items-center justify-center gap-1 rounded-2xl py-2.5 text-[11px] font-bold transition-all focus:outline-none focus-visible:ring-2 ${accent.ring} ${
                 tvScreen === 'home' && viewMode === 'browse' && !searchResults
                   ? `${accent.solidBg} text-white shadow-lg shadow-black/60`
                   : 'text-slate-400 hover:bg-white/6 hover:text-white'
@@ -859,7 +869,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => void handleJumpToBein()}
-              className={`flex w-full flex-col items-center justify-center gap-1 rounded-2xl py-2.5 text-[11px] font-bold transition-all focus:outline-none focus-visible:ring-2 ${accent.ring} ${
+              className={`ui-moment-nav flex w-full flex-col items-center justify-center gap-1 rounded-2xl py-2.5 text-[11px] font-bold transition-all focus:outline-none focus-visible:ring-2 ${accent.ring} ${
                 isBeinActive
                   ? `${accent.solidBg} text-white shadow-lg shadow-black/60`
                   : 'text-slate-400 hover:bg-white/6 hover:text-white'
@@ -883,7 +893,7 @@ export default function App() {
                   void loadChannelsForTopic(alt, 'tv', false, false, false);
                 }
               }}
-              className={`flex w-full flex-col items-center justify-center gap-1 rounded-2xl py-2.5 text-[11px] font-bold transition-all focus:outline-none focus-visible:ring-2 ${accent.ring} ${
+              className={`ui-moment-nav flex w-full flex-col items-center justify-center gap-1 rounded-2xl py-2.5 text-[11px] font-bold transition-all focus:outline-none focus-visible:ring-2 ${accent.ring} ${
                 tvScreen === 'player' &&
                 kind === 'tv' &&
                 viewMode === 'browse' &&
@@ -901,7 +911,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => void handleJumpToMatches()}
-              className={`flex w-full flex-col items-center justify-center gap-1 rounded-2xl py-2.5 text-[11px] font-bold transition-all focus:outline-none focus-visible:ring-2 ${accent.ring} ${
+              className={`ui-moment-nav flex w-full flex-col items-center justify-center gap-1 rounded-2xl py-2.5 text-[11px] font-bold transition-all focus:outline-none focus-visible:ring-2 ${accent.ring} ${
                 isMatchesActive
                   ? `${accent.solidBg} text-white shadow-lg shadow-black/60`
                   : 'text-slate-400 hover:bg-white/6 hover:text-white'
@@ -920,7 +930,7 @@ export default function App() {
                 setSearchResults(null);
                 setKind('radio');
               }}
-              className={`flex w-full flex-col items-center justify-center gap-1 rounded-2xl py-2.5 text-[11px] font-bold transition-all focus:outline-none focus-visible:ring-2 ${accent.ring} ${
+              className={`ui-moment-nav flex w-full flex-col items-center justify-center gap-1 rounded-2xl py-2.5 text-[11px] font-bold transition-all focus:outline-none focus-visible:ring-2 ${accent.ring} ${
                 kind === 'radio' && viewMode === 'browse'
                   ? `${accent.solidBg} text-white shadow-lg shadow-black/60`
                   : 'text-slate-400 hover:bg-white/6 hover:text-white'
@@ -938,7 +948,7 @@ export default function App() {
                 setTvScreen('player');
                 setViewMode('favorites');
               }}
-              className={`flex w-full flex-col items-center justify-center gap-1 rounded-2xl py-2.5 text-[11px] font-bold transition-all focus:outline-none focus-visible:ring-2 ${accent.ring} ${
+              className={`ui-moment-nav flex w-full flex-col items-center justify-center gap-1 rounded-2xl py-2.5 text-[11px] font-bold transition-all focus:outline-none focus-visible:ring-2 ${accent.ring} ${
                 viewMode === 'favorites'
                   ? `${accent.solidBg} text-white shadow-lg shadow-black/60`
                   : 'text-slate-400 hover:bg-white/6 hover:text-white'
@@ -982,7 +992,7 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Compact Mobile Top Header */}
-        <header className="sticky top-0 z-40 flex h-[54px] items-center justify-between gap-3 border-b border-white/8 bg-[#080910]/95 px-4 backdrop-blur-md md:hidden">
+        <header className={`sticky top-0 z-40 flex h-[54px] items-center justify-between gap-3 border-b ${template.borderClass} ${template.headerBg} px-4 backdrop-blur-md md:hidden`}>
           <button
             type="button"
             onClick={handleGoHome}
@@ -1212,12 +1222,17 @@ export default function App() {
             </>
           )}
         </main>
+
+        {/* Site Copyright Footer */}
+        <footer className={`mt-auto border-t ${template.borderClass} px-4 py-4 text-center text-xs text-slate-400`}>
+          <p className="font-medium tracking-wide">{copyrightText}</p>
+        </footer>
       </div>
 
       {/* Mobile Bottom 4-Tab Thumb Bar */}
       <nav
         aria-label="التنقل السفلي"
-        className="fixed bottom-0 inset-x-0 z-40 grid grid-cols-4 border-t border-white/10 bg-[#080910]/95 backdrop-blur-md md:hidden pb-[env(safe-area-inset-bottom)]"
+        className={`fixed bottom-0 inset-x-0 z-40 grid grid-cols-4 border-t ${template.borderClass} ${template.headerBg} backdrop-blur-md md:hidden pb-[env(safe-area-inset-bottom)]`}
       >
         <button
           type="button"

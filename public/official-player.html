@@ -165,15 +165,15 @@
             abr: {
               enabled: true,
               defaultBandwidthEstimate: 18000000,
-              switchInterval: 2,
+              switchInterval: 2.5,
             },
             streaming: {
-              bufferingGoal: 18,
-              rebufferingGoal: 2,
+              bufferingGoal: 24,
+              rebufferingGoal: 2.5,
               retryParameters: {
-                maxAttempts: 4,
+                maxAttempts: 6,
                 baseDelay: 700,
-                backoffFactor: 1.6,
+                backoffFactor: 1.5,
               },
             },
           };
@@ -197,22 +197,24 @@
               hlsjsConfig: {
                 enableWorker: true,
                 lowLatencyMode: false,
-                backBufferLength: 24,
-                maxBufferLength: 32,
-                maxMaxBufferLength: 60,
-                maxBufferHole: 0.5,
+                backBufferLength: 30,
+                maxBufferLength: 45,
+                maxMaxBufferLength: 90,
+                maxBufferHole: 0.8,
+                highBufferWatchdogPeriod: 3,
+                nudgeMaxRetry: 5,
                 abrEwmaDefaultEstimate: 18000000,
-                abrBandWidthFactor: 0.95,
-                abrBandWidthUpFactor: 0.85,
-                manifestLoadingTimeOut: 12000,
-                manifestLoadingMaxRetry: 3,
-                manifestLoadingRetryDelay: 700,
-                levelLoadingTimeOut: 12000,
-                levelLoadingMaxRetry: 3,
-                levelLoadingRetryDelay: 700,
-                fragLoadingTimeOut: 16000,
-                fragLoadingMaxRetry: 5,
-                fragLoadingRetryDelay: 700,
+                abrBandWidthFactor: 0.92,
+                abrBandWidthUpFactor: 0.82,
+                manifestLoadingTimeOut: 15000,
+                manifestLoadingMaxRetry: 5,
+                manifestLoadingRetryDelay: 800,
+                levelLoadingTimeOut: 15000,
+                levelLoadingMaxRetry: 5,
+                levelLoadingRetryDelay: 800,
+                fragLoadingTimeOut: 20000,
+                fragLoadingMaxRetry: 8,
+                fragLoadingRetryDelay: 800,
                 startFragPrefetch: true,
                 capLevelToPlayerSize: false,
               },
@@ -331,7 +333,7 @@
                     if (!data || !data.fatal) return;
 
                     if (HlsCls.ErrorTypes && data.type === HlsCls.ErrorTypes.MEDIA_ERROR) {
-                      if (mediaRetries < 3) {
+                      if (mediaRetries < 4) {
                         mediaRetries += 1;
                         try {
                           if (mediaRetries === 2 && hls.swapAudioCodec) hls.swapAudioCodec();
@@ -354,9 +356,9 @@
                         return;
                       }
 
-                      if (networkRetries < 3) {
+                      if (networkRetries < 5) {
                         networkRetries += 1;
-                        var delay = networkRetries === 1 ? 1200 : networkRetries === 2 ? 2500 : 4500;
+                        var delay = Math.min(5000, 900 * networkRetries);
                         notify('player:buffering', { recovering: true });
                         retryTimer = setTimeout(function () {
                           try {
@@ -426,8 +428,8 @@
                   if (!v.paused && v.readyState < 3) {
                     emitDisconnect('توقف البث من المصدر');
                   }
-                }, 10000);
-              }, 9000);
+                }, 14000);
+              }, 12000);
             });
             v.addEventListener('playing', function () {
               hasPlayed = true;

@@ -6,12 +6,13 @@
     --font-display: "Cairo", "IBM Plex Sans Arabic", system-ui, sans-serif;
     --font-sans: "IBM Plex Sans Arabic", "Cairo", system-ui, sans-serif;
     --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+    --ease-moment: cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   html, body {
     font-family: var(--font-sans);
     scroll-behavior: smooth;
-    background-color: #090910;
+    background-color: #080910;
   }
 
   h1, h2, h3, .font-display {
@@ -50,6 +51,222 @@
 
 .scrollbar-none::-webkit-scrollbar {
   display: none;
+}
+
+/* ============================================================================
+ * UI Moments-inspired Tactile Micro-Interactions & Motion Language
+ * (Springy cubic-bezier(0.16, 1, 0.3, 1), spotlight hover, tactile press)
+ * ============================================================================ */
+@keyframes momentFadeUp {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes momentIconPop {
+  0% { transform: scale(1) rotate(0deg); }
+  45% { transform: scale(1.18) rotate(-6deg); }
+  100% { transform: scale(1.06) rotate(0deg); }
+}
+
+@keyframes momentShimmer {
+  0% { transform: translateX(-140%) skewX(-18deg); }
+  100% { transform: translateX(240%) skewX(-18deg); }
+}
+
+.motion-enabled .ui-moment-enter {
+  animation: momentFadeUp 0.5s var(--ease-moment) both;
+}
+
+.motion-enabled .ui-moment-card {
+  position: relative;
+  transition:
+    transform 0.34s var(--ease-moment),
+    border-color 0.25s ease,
+    background-color 0.25s ease,
+    box-shadow 0.34s var(--ease-moment);
+}
+
+.motion-enabled .ui-moment-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.28s ease;
+  background: radial-gradient(
+    220px circle at var(--mx, 50%) var(--my, 35%),
+    rgba(255, 255, 255, 0.14),
+    transparent 68%
+  );
+}
+
+.motion-enabled .ui-moment-card:hover {
+  transform: translate3d(0, -4px, 0) scale(1.018);
+  box-shadow: 0 18px 36px -18px rgba(0, 0, 0, 0.78);
+}
+
+.motion-enabled .ui-moment-card:hover::after {
+  opacity: 1;
+}
+
+.motion-enabled .ui-moment-card:active {
+  transform: translate3d(0, -1px, 0) scale(0.975);
+}
+
+.motion-enabled .ui-moment-btn {
+  position: relative;
+  overflow: hidden;
+  transition:
+    transform 0.28s var(--ease-moment),
+    background-color 0.22s ease,
+    border-color 0.22s ease,
+    box-shadow 0.28s var(--ease-moment);
+}
+
+.motion-enabled .ui-moment-btn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.28),
+    transparent
+  );
+  transform: translateX(-140%) skewX(-18deg);
+}
+
+.motion-enabled .ui-moment-btn:hover {
+  transform: translate3d(0, -1px, 0) scale(1.03);
+}
+
+.motion-enabled .ui-moment-btn:hover::before {
+  opacity: 1;
+  animation: momentShimmer 0.75s var(--ease-moment) forwards;
+}
+
+.motion-enabled .ui-moment-btn:active {
+  transform: scale(0.95);
+}
+
+.motion-enabled .ui-moment-nav:hover svg,
+.motion-enabled .ui-moment-nav:focus-visible svg {
+  animation: momentIconPop 0.42s var(--ease-moment) both;
+}
+
+.motion-enabled .ui-moment-nav {
+  transition:
+    transform 0.28s var(--ease-moment),
+    background-color 0.2s ease,
+    color 0.2s ease,
+    box-shadow 0.28s var(--ease-moment);
+}
+
+.motion-enabled .ui-moment-nav:hover {
+  transform: translate3d(0, -2px, 0);
+}
+
+.motion-enabled .ui-moment-nav:active {
+  transform: scale(0.93);
+}
+
+/* ============================================================================
+ * Player Watermark Animated Packs (Works across ALL player engines & Fullscreen)
+ * ============================================================================ */
+@keyframes wmPulse {
+  0%, 100% { transform: scale(1); filter: brightness(1); }
+  50% { transform: scale(1.07); filter: brightness(1.16); }
+}
+
+@keyframes wmFloat {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(0, -6px, 0); }
+}
+
+@keyframes wmGlow {
+  0%, 100% {
+    box-shadow: 0 0 0 rgba(139, 92, 246, 0), 0 8px 20px rgba(0, 0, 0, 0.5);
+  }
+  50% {
+    box-shadow: 0 0 22px rgba(167, 139, 250, 0.65), 0 8px 24px rgba(0, 0, 0, 0.65);
+  }
+}
+
+@keyframes wmBounce {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  25% { transform: translate3d(0, -5px, 0) scale(1.04); }
+  55% { transform: translate3d(0, 0, 0) scale(0.98); }
+  75% { transform: translate3d(0, -2px, 0) scale(1.02); }
+}
+
+@keyframes wmTvBug {
+  0%, 82%, 100% { transform: scale(1); opacity: 1; }
+  88% { transform: scale(1.06) rotate(-1.5deg); opacity: 0.92; }
+  94% { transform: scale(1.02) rotate(1deg); opacity: 1; }
+}
+
+@keyframes wmSweepBar {
+  0%, 60% { transform: translateX(-160%) skewX(-22deg); }
+  100% { transform: translateX(260%) skewX(-22deg); }
+}
+
+.wm-anim-none {
+  animation: none;
+}
+
+.wm-anim-pulse {
+  animation: wmPulse 2.6s ease-in-out infinite;
+}
+
+.wm-anim-float {
+  animation: wmFloat 3.6s ease-in-out infinite;
+}
+
+.wm-anim-glow {
+  animation: wmGlow 2.8s ease-in-out infinite;
+}
+
+.wm-anim-bounce {
+  animation: wmBounce 2.2s var(--ease-moment) infinite;
+}
+
+.wm-anim-tv-bug {
+  animation: wmTvBug 6s ease-in-out infinite;
+}
+
+.wm-anim-shine,
+.wm-anim-sweep {
+  overflow: hidden;
+}
+
+.wm-anim-shine::after,
+.wm-anim-sweep::after {
+  content: "";
+  position: absolute;
+  inset: -4px auto -4px -20%;
+  width: 48%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.42),
+    transparent
+  );
+  animation: wmSweepBar 3.6s var(--ease-moment) infinite;
+}
+
+.wm-anim-sweep {
+  animation: wmFloat 4.2s ease-in-out infinite, wmGlow 3.2s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

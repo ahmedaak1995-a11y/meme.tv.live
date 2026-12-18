@@ -8,12 +8,15 @@ import type {
   ExtraServerEntry,
   PublicSiteConfig,
   QualityCapOption,
+  SiteTemplateId,
+  WatermarkAnimation,
   WatermarkPosition,
   WatermarkSize,
 } from '../src/types/config.ts';
 import type { BroadcastChannel, PlayerEngineId, StreamSource } from '../src/types/broadcast.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'server', 'data');
+const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
 const CONFIG_FILE = path.resolve(DATA_DIR, 'site-config.json');
 
 const SESSION_SECRET =
@@ -42,24 +45,33 @@ const DEFAULT_PUBLIC_CONFIG: PublicSiteConfig = {
   siteName: 'ميمي',
   siteBrandTag: 'MEMI TV',
   siteSubtitle: 'بث مباشر فائق الجودة للرياضة والقنوات التلفزيونية والإذاعية حتى دقة 4K',
+  copyrightText: '© 2027 ميمي - MEMI · جميع الحقوق محفوظة',
   logoUrl: '/assets/aistudio/file_00000000eea88210839f71284307351e_f7aa0987.png',
   splashEnabled: true,
   splashPosterUrl: '/src/assets/images/memi_channels_poster_1797448220605.jpg',
   splashDurationMs: 2600,
   heroTitle: 'بث مباشر بلا انقطاع',
   heroSubtitle: 'تغطية شاملة لقنوات beIN Sports وكافة الباقات العربية والعالمية مع تكيّف تلقائي للجودة.',
+  siteTemplate: 'android-tv',
   accentPreset: 'violet',
+  motionEnabled: true,
 
   watermarkEnabled: true,
   watermarkUrl: '/assets/aistudio/file_00000000eea88210839f71284307351e_f7aa0987.png',
   watermarkPosition: 'top-right',
-  watermarkOpacity: 0.85,
+  watermarkX: 93,
+  watermarkY: 8,
+  watermarkOpacity: 0.9,
   watermarkSize: 'md',
+  watermarkAnimation: 'shine',
+  watermarkShowLabel: true,
 
   defaultEngine: 'auto',
   smartAbrEnabled: true,
   maxQualityCap: 'auto',
   autoFailoverEnabled: true,
+  lockPlayingStream: true,
+  autoPlayOnSelect: true,
   defaultMuted: false,
 
   fgCode: (process.env.DEFAULT_FG_CODE || '232425').replace(/\s+/g, '') || '232425',
@@ -80,6 +92,9 @@ const DEFAULT_PUBLIC_CONFIG: PublicSiteConfig = {
 function ensureDataDir(): void {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  if (!fs.existsSync(UPLOADS_DIR)) {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
   }
 }
 
@@ -213,8 +228,27 @@ const VALID_POSITIONS = new Set<WatermarkPosition>([
   'top-left',
   'bottom-right',
   'bottom-left',
+  'center',
+  'custom',
 ]);
 const VALID_SIZES = new Set<WatermarkSize>(['sm', 'md', 'lg']);
+const VALID_ANIMATIONS = new Set<WatermarkAnimation>([
+  'none',
+  'pulse',
+  'float',
+  'shine',
+  'glow',
+  'bounce',
+  'tv-bug',
+  'sweep',
+]);
+const VALID_TEMPLATES = new Set<SiteTemplateId>([
+  'android-tv',
+  'tod-cinema',
+  'apple-glass',
+  'stadium-gold',
+  'neon-arena',
+]);
 const VALID_ACCENTS = new Set<AccentPreset>(['violet', 'emerald', 'amber', 'cyan', 'rose']);
 const VALID_ENGINES = new Set<PlayerEngineId>([
   'auto',
@@ -226,6 +260,49 @@ const VALID_ENGINES = new Set<PlayerEngineId>([
   'embed',
 ]);
 const VALID_CAPS = new Set<QualityCapOption>(['auto', '2160', '1080', '720', '480']);
+
+const MAX_LOGO_BYTES = 2 * 1024 * 1024;
+const SAFE_UPLOAD_NAME_RE = /^wm_[a-f0-9]{16}\.(png|jpg|webp|gif)$/;
+
+export function detectSafeImageExtension(buffer: Buffer): 'png' | 'jpg' | 'webp' | 'gif' | null {
+  if (buffer.length < 12) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return 'png';
+  }
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'jpg';
+  }
+  // GIF: GIF87a or GIF89a
+  if (
+    buffer[0] === 0x47 &&
+    buffer[1] === 0x49 &&
+    buffer[2] === 0x46 &&
+    buffer[3] === 0x38 &&
+    (buffer[4] === 0x37 || buffer[4] === 0x39) &&
+    buffer[5] === 0x61
+  ) {
+    return 'gif';
+  }
+  // WEBP: RIFF....WEBP
+  if (
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'webp';
+  }
+  return null;
+}
 
 function getEnvOrDefaultAuth(): StoredAuth {
   const envUser = (process.env.ADMIN_USERNAME || '').trim() || 'meme';
@@ -434,6 +511,10 @@ class AdminStore {
         patch.siteBrandTag !== undefined ? cleanString(patch.siteBrandTag, cur.siteBrandTag, 24) : cur.siteBrandTag,
       siteSubtitle:
         patch.siteSubtitle !== undefined ? cleanString(patch.siteSubtitle, cur.siteSubtitle, 220) : cur.siteSubtitle,
+      copyrightText:
+        patch.copyrightText !== undefined
+          ? cleanString(patch.copyrightText, cur.copyrightText || '© 2027 ميمي - MEMI · جميع الحقوق محفوظة', 140)
+          : cur.copyrightText || '© 2027 ميمي - MEMI · جميع الحقوق محفوظة',
       logoUrl: patch.logoUrl !== undefined && isSafeAssetOrUrl(patch.logoUrl) ? patch.logoUrl.trim() || cur.logoUrl : cur.logoUrl,
       splashEnabled: patch.splashEnabled !== undefined ? Boolean(patch.splashEnabled) : cur.splashEnabled,
       splashPosterUrl:
@@ -447,8 +528,13 @@ class AdminStore {
       heroTitle: patch.heroTitle !== undefined ? cleanString(patch.heroTitle, cur.heroTitle, 80) : cur.heroTitle,
       heroSubtitle:
         patch.heroSubtitle !== undefined ? cleanString(patch.heroSubtitle, cur.heroSubtitle, 240) : cur.heroSubtitle,
+      siteTemplate:
+        patch.siteTemplate && VALID_TEMPLATES.has(patch.siteTemplate)
+          ? patch.siteTemplate
+          : cur.siteTemplate || 'android-tv',
       accentPreset:
         patch.accentPreset && VALID_ACCENTS.has(patch.accentPreset) ? patch.accentPreset : cur.accentPreset,
+      motionEnabled: patch.motionEnabled !== undefined ? Boolean(patch.motionEnabled) : (cur.motionEnabled ?? true),
 
       watermarkEnabled:
         patch.watermarkEnabled !== undefined ? Boolean(patch.watermarkEnabled) : cur.watermarkEnabled,
@@ -460,12 +546,26 @@ class AdminStore {
         patch.watermarkPosition && VALID_POSITIONS.has(patch.watermarkPosition)
           ? patch.watermarkPosition
           : cur.watermarkPosition,
+      watermarkX:
+        typeof patch.watermarkX === 'number' && Number.isFinite(patch.watermarkX)
+          ? Math.max(4, Math.min(96, Number(patch.watermarkX.toFixed(1))))
+          : (cur.watermarkX ?? 93),
+      watermarkY:
+        typeof patch.watermarkY === 'number' && Number.isFinite(patch.watermarkY)
+          ? Math.max(4, Math.min(96, Number(patch.watermarkY.toFixed(1))))
+          : (cur.watermarkY ?? 8),
       watermarkOpacity:
         typeof patch.watermarkOpacity === 'number' && Number.isFinite(patch.watermarkOpacity)
           ? Math.max(0.15, Math.min(1, Number(patch.watermarkOpacity.toFixed(2))))
           : cur.watermarkOpacity,
       watermarkSize:
         patch.watermarkSize && VALID_SIZES.has(patch.watermarkSize) ? patch.watermarkSize : cur.watermarkSize,
+      watermarkAnimation:
+        patch.watermarkAnimation && VALID_ANIMATIONS.has(patch.watermarkAnimation)
+          ? patch.watermarkAnimation
+          : (cur.watermarkAnimation || 'shine'),
+      watermarkShowLabel:
+        patch.watermarkShowLabel !== undefined ? Boolean(patch.watermarkShowLabel) : (cur.watermarkShowLabel ?? true),
 
       defaultEngine:
         patch.defaultEngine && VALID_ENGINES.has(patch.defaultEngine) ? patch.defaultEngine : cur.defaultEngine,
@@ -475,6 +575,10 @@ class AdminStore {
         patch.maxQualityCap && VALID_CAPS.has(patch.maxQualityCap) ? patch.maxQualityCap : cur.maxQualityCap,
       autoFailoverEnabled:
         patch.autoFailoverEnabled !== undefined ? Boolean(patch.autoFailoverEnabled) : cur.autoFailoverEnabled,
+      lockPlayingStream:
+        patch.lockPlayingStream !== undefined ? Boolean(patch.lockPlayingStream) : (cur.lockPlayingStream ?? true),
+      autoPlayOnSelect:
+        patch.autoPlayOnSelect !== undefined ? Boolean(patch.autoPlayOnSelect) : (cur.autoPlayOnSelect ?? true),
       defaultMuted: patch.defaultMuted !== undefined ? Boolean(patch.defaultMuted) : cur.defaultMuted,
 
       fgCode:
@@ -638,6 +742,47 @@ class AdminStore {
     };
     this.persistSync(this.state);
     return true;
+  }
+
+  saveUploadedLogo(dataUrlOrBase64: string): { url: string; filename: string; sizeBytes: number } {
+    const raw = dataUrlOrBase64.trim();
+    if (!raw) throw new Error('ملف الصورة فارغ');
+    const commaIdx = raw.indexOf(',');
+    const base64Payload = raw.startsWith('data:') && commaIdx !== -1 ? raw.slice(commaIdx + 1) : raw;
+    if (!/^[A-Za-z0-9+/=\s]+$/.test(base64Payload)) {
+      throw new Error('صيغة بيانات الصورة غير صالحة');
+    }
+    const buf = Buffer.from(base64Payload.replace(/\s+/g, ''), 'base64');
+    if (buf.length === 0 || buf.length > MAX_LOGO_BYTES) {
+      throw new Error('حجم الصورة يجب أن يكون أقل من 2 ميجابايت');
+    }
+    const ext = detectSafeImageExtension(buf);
+    if (!ext) {
+      throw new Error('يُسمح فقط بصور PNG أو JPG أو WebP أو GIF');
+    }
+    ensureDataDir();
+    const filename = `wm_${crypto.randomBytes(8).toString('hex')}.${ext}`;
+    const fullPath = path.resolve(UPLOADS_DIR, filename);
+    if (!fullPath.startsWith(UPLOADS_DIR + path.sep)) {
+      throw new Error('مسار التخزين غير صالح');
+    }
+    const tmpPath = `${fullPath}.tmp`;
+    fs.writeFileSync(tmpPath, buf);
+    fs.renameSync(tmpPath, fullPath);
+    return {
+      url: `/api/uploads/${filename}`,
+      filename,
+      sizeBytes: buf.length,
+    };
+  }
+
+  getUploadedLogoPath(filename: string): string | null {
+    const clean = path.basename(String(filename || '').trim());
+    if (!SAFE_UPLOAD_NAME_RE.test(clean)) return null;
+    const resolved = path.resolve(UPLOADS_DIR, clean);
+    if (!resolved.startsWith(UPLOADS_DIR + path.sep)) return null;
+    if (!fs.existsSync(resolved)) return null;
+    return resolved;
   }
 }
 

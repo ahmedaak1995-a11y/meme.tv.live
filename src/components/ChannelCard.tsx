@@ -23,7 +23,12 @@ export function ChannelCard({
 
   return (
     <div
-      className={`group relative flex flex-col overflow-hidden rounded-2xl border transition-all duration-150 ${
+      onPointerMove={(e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        e.currentTarget.style.setProperty('--mx', `${e.clientX - rect.left}px`);
+        e.currentTarget.style.setProperty('--my', `${e.clientY - rect.top}px`);
+      }}
+      className={`ui-moment-card group relative flex flex-col overflow-hidden rounded-2xl border transition-all duration-150 ${
         isActive
           ? 'border-violet-400 bg-[#1B1D33] ring-2 ring-violet-400/70 shadow-lg shadow-violet-950/50'
           : 'border-white/8 bg-[#121320] hover:border-white/25 hover:bg-[#181A2C] focus-within:border-violet-400 focus-within:ring-2 focus-within:ring-violet-400/80'

@@ -4,9 +4,28 @@ export type WatermarkPosition =
   | 'top-right'
   | 'top-left'
   | 'bottom-right'
-  | 'bottom-left';
+  | 'bottom-left'
+  | 'center'
+  | 'custom';
 
 export type WatermarkSize = 'sm' | 'md' | 'lg';
+
+export type WatermarkAnimation =
+  | 'none'
+  | 'pulse'
+  | 'float'
+  | 'shine'
+  | 'glow'
+  | 'bounce'
+  | 'tv-bug'
+  | 'sweep';
+
+export type SiteTemplateId =
+  | 'android-tv'
+  | 'tod-cinema'
+  | 'apple-glass'
+  | 'stadium-gold'
+  | 'neon-arena';
 
 export type AccentPreset = 'violet' | 'emerald' | 'amber' | 'cyan' | 'rose';
 
@@ -38,26 +57,35 @@ export interface PublicSiteConfig {
   siteName: string;
   siteBrandTag: string;
   siteSubtitle: string;
+  copyrightText: string;
   logoUrl: string;
   splashEnabled: boolean;
   splashPosterUrl: string;
   splashDurationMs: number;
   heroTitle: string;
   heroSubtitle: string;
+  siteTemplate: SiteTemplateId;
   accentPreset: AccentPreset;
+  motionEnabled: boolean;
 
-  // Player watermark logo (always visible across all engines)
+  // Player watermark logo (always visible across all engines, uploadable + free drag + animated packs)
   watermarkEnabled: boolean;
   watermarkUrl: string;
   watermarkPosition: WatermarkPosition;
+  watermarkX: number; // 0-100 % when custom
+  watermarkY: number; // 0-100 % when custom
   watermarkOpacity: number;
   watermarkSize: WatermarkSize;
+  watermarkAnimation: WatermarkAnimation;
+  watermarkShowLabel: boolean;
 
-  // Playback & smart adaptive quality
+  // Playback & smart adaptive quality + stream stability lock
   defaultEngine: PlayerEngineId;
   smartAbrEnabled: boolean;
   maxQualityCap: QualityCapOption;
   autoFailoverEnabled: boolean;
+  lockPlayingStream: boolean;
+  autoPlayOnSelect: boolean;
   defaultMuted: boolean;
 
   // Source & silent auto-sync
@@ -67,7 +95,7 @@ export interface PublicSiteConfig {
   useFirecrawlIfAvailable: boolean;
   defaultTopicId: string;
 
-  // Curation controls
+  // Curation / deletion controls
   pinnedTopicIds: string[];
   hiddenTopicIds: string[];
   hiddenChannelIds: string[];

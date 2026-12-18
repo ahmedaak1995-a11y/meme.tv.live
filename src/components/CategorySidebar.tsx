@@ -122,7 +122,7 @@ export function CategorySidebar({
                 type="button"
                 data-topic-id={topic.id}
                 onClick={() => onSelectTopic(topic.id)}
-                className={`flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-xs font-bold min-h-[44px] transition-all duration-150 border focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 focus-visible:scale-[1.03] ${
+                className={`ui-moment-btn flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-xs font-bold min-h-[44px] transition-all duration-150 border focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 focus-visible:scale-[1.03] ${
                   selected
                     ? 'border-violet-400 bg-violet-600 text-white shadow-lg shadow-violet-950/60'
                     : isBein
