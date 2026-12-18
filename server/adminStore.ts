@@ -10,8 +10,10 @@ import type {
   QualityCapOption,
   SiteTemplateId,
   WatermarkAnimation,
+  WatermarkDisplayMode,
   WatermarkPosition,
   WatermarkSize,
+  WatermarkTransition,
 } from '../src/types/config.ts';
 import type { BroadcastChannel, PlayerEngineId, StreamSource } from '../src/types/broadcast.ts';
 
@@ -63,8 +65,16 @@ const DEFAULT_PUBLIC_CONFIG: PublicSiteConfig = {
   watermarkY: 8,
   watermarkOpacity: 0.9,
   watermarkSize: 'md',
+  watermarkScale: 1,
   watermarkAnimation: 'shine',
   watermarkShowLabel: true,
+  watermarkGlassBox: true,
+  watermarkDisplayMode: 'always',
+  watermarkInitialDelaySec: 0,
+  watermarkVisibleSec: 12,
+  watermarkHiddenSec: 18,
+  watermarkRepeatCount: 0,
+  watermarkTransition: 'fade',
 
   defaultEngine: 'auto',
   smartAbrEnabled: true,
@@ -241,7 +251,11 @@ const VALID_ANIMATIONS = new Set<WatermarkAnimation>([
   'bounce',
   'tv-bug',
   'sweep',
+  'neon-ring',
+  'cinematic-fade',
 ]);
+const VALID_WM_MODES = new Set<WatermarkDisplayMode>(['always', 'interval', 'timed']);
+const VALID_WM_TRANSITIONS = new Set<WatermarkTransition>(['fade', 'slide', 'zoom', 'blur']);
 const VALID_TEMPLATES = new Set<SiteTemplateId>([
   'android-tv',
   'tod-cinema',
@@ -560,12 +574,42 @@ class AdminStore {
           : cur.watermarkOpacity,
       watermarkSize:
         patch.watermarkSize && VALID_SIZES.has(patch.watermarkSize) ? patch.watermarkSize : cur.watermarkSize,
+      watermarkScale:
+        typeof patch.watermarkScale === 'number' && Number.isFinite(patch.watermarkScale)
+          ? Math.max(0.5, Math.min(2.2, Number(patch.watermarkScale.toFixed(2))))
+          : (cur.watermarkScale ?? 1),
       watermarkAnimation:
         patch.watermarkAnimation && VALID_ANIMATIONS.has(patch.watermarkAnimation)
           ? patch.watermarkAnimation
           : (cur.watermarkAnimation || 'shine'),
       watermarkShowLabel:
         patch.watermarkShowLabel !== undefined ? Boolean(patch.watermarkShowLabel) : (cur.watermarkShowLabel ?? true),
+      watermarkGlassBox:
+        patch.watermarkGlassBox !== undefined ? Boolean(patch.watermarkGlassBox) : (cur.watermarkGlassBox ?? true),
+      watermarkDisplayMode:
+        patch.watermarkDisplayMode && VALID_WM_MODES.has(patch.watermarkDisplayMode)
+          ? patch.watermarkDisplayMode
+          : (cur.watermarkDisplayMode || 'always'),
+      watermarkInitialDelaySec:
+        typeof patch.watermarkInitialDelaySec === 'number' && Number.isFinite(patch.watermarkInitialDelaySec)
+          ? Math.max(0, Math.min(300, Math.round(patch.watermarkInitialDelaySec)))
+          : (cur.watermarkInitialDelaySec ?? 0),
+      watermarkVisibleSec:
+        typeof patch.watermarkVisibleSec === 'number' && Number.isFinite(patch.watermarkVisibleSec)
+          ? Math.max(1, Math.min(300, Math.round(patch.watermarkVisibleSec)))
+          : (cur.watermarkVisibleSec ?? 12),
+      watermarkHiddenSec:
+        typeof patch.watermarkHiddenSec === 'number' && Number.isFinite(patch.watermarkHiddenSec)
+          ? Math.max(0, Math.min(600, Math.round(patch.watermarkHiddenSec)))
+          : (cur.watermarkHiddenSec ?? 18),
+      watermarkRepeatCount:
+        typeof patch.watermarkRepeatCount === 'number' && Number.isFinite(patch.watermarkRepeatCount)
+          ? Math.max(0, Math.min(50, Math.round(patch.watermarkRepeatCount)))
+          : (cur.watermarkRepeatCount ?? 0),
+      watermarkTransition:
+        patch.watermarkTransition && VALID_WM_TRANSITIONS.has(patch.watermarkTransition)
+          ? patch.watermarkTransition
+          : (cur.watermarkTransition || 'fade'),
 
       defaultEngine:
         patch.defaultEngine && VALID_ENGINES.has(patch.defaultEngine) ? patch.defaultEngine : cur.defaultEngine,

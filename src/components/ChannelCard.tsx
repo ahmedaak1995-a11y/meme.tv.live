@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Play, Radio, Star, Tv } from 'lucide-react';
 import type { BroadcastChannel } from '../types/broadcast';
 
@@ -21,14 +21,25 @@ export function ChannelCard({
 }: ChannelCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
 
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    const clientX = e.clientX;
+    const clientY = e.clientY;
+    window.requestAnimationFrame(() => {
+      const rect = el.getBoundingClientRect();
+      el.style.setProperty('--mx', `${(clientX - rect.left).toFixed(1)}px`);
+      el.style.setProperty('--my', `${(clientY - rect.top).toFixed(1)}px`);
+    });
+  };
+
   return (
     <div
-      onPointerMove={(e) => {
-        const rect = e.currentTarget.getBoundingClientRect();
-        e.currentTarget.style.setProperty('--mx', `${e.clientX - rect.left}px`);
-        e.currentTarget.style.setProperty('--my', `${e.clientY - rect.top}px`);
+      onPointerMove={handlePointerMove}
+      onPointerLeave={(e) => {
+        e.currentTarget.style.setProperty('--mx', '50%');
+        e.currentTarget.style.setProperty('--my', '35%');
       }}
-      className={`ui-moment-card group relative flex flex-col overflow-hidden rounded-2xl border transition-all duration-150 ${
+      className={`ui-moment-card group relative flex flex-col overflow-hidden rounded-2xl border ${
         isActive
           ? 'border-violet-400 bg-[#1B1D33] ring-2 ring-violet-400/70 shadow-lg shadow-violet-950/50'
           : 'border-white/8 bg-[#121320] hover:border-white/25 hover:bg-[#181A2C] focus-within:border-violet-400 focus-within:ring-2 focus-within:ring-violet-400/80'

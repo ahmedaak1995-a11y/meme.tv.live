@@ -25,6 +25,14 @@ import type {
 } from './types/broadcast';
 import type { PublicSiteConfig } from './types/config';
 import { getAccentPalette, getSiteTemplate } from './utils/accentTheme';
+import {
+  loadUserFavoritesFromFirestore,
+  observeAuth,
+  removeUserFavoriteFromFirestore,
+  saveUserFavoriteToFirestore,
+  subscribeSiteConfig,
+  testFirestoreConnection,
+} from './firebase';
 
 const DEFAULT_FG_CODE = '232425';
 const STORAGE_FAVS_KEY = 'memi_favorites_v1';
@@ -99,6 +107,7 @@ export default function App() {
   const [favorites, setFavorites] = useState<BroadcastChannel[]>(() =>
     readStoredChannels(STORAGE_FAVS_KEY, LEGACY_FAVS_KEY)
   );
+  const [firebaseUid, setFirebaseUid] = useState<string | null>(null);
 
   const [syncingAll, setSyncingAll] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -157,17 +166,50 @@ export default function App() {
 
   useEffect(() => {
     void fetchPublicConfig();
+    void testFirestoreConnection();
+
+    // Real-time cloud sync from Firestore (single compact doc: 1 read on load + live admin edits)
+    const unsubConfig = subscribeSiteConfig((cloudPatch) => {
+      setSiteConfig((prev) => {
+        const merged = { ...(prev || {}), ...cloudPatch } as PublicSiteConfig;
+        if (cloudPatch.splashEnabled === false) {
+          setShowSplash(false);
+        }
+        return merged;
+      });
+    });
+
+    const unsubAuth = observeAuth((user) => {
+      setFirebaseUid(user?.uid || null);
+      if (user) {
+        void loadUserFavoritesFromFirestore(user.uid).then((cloudFavs) => {
+          if (cloudFavs.length > 0) {
+            setFavorites((prev) => {
+              const map = new Map<string, BroadcastChannel>();
+              for (const item of [...cloudFavs, ...prev]) map.set(item.id, item);
+              return Array.from(map.values());
+            });
+          }
+        });
+      }
+    });
+
+    return () => {
+      unsubConfig();
+      unsubAuth();
+    };
   }, [fetchPublicConfig]);
 
-  // Keep document title & favicon synced with admin config
+  // Keep document title, favicon, and accent spotlight glow RGB synced with admin config
   useEffect(() => {
     document.title = `${siteName} - ${siteBrandTag} | البث المباشر`;
+    document.documentElement.style.setProperty('--accent-rgb', accent.glowRgb);
     const iconLink = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
     if (iconLink && brandIconSrc) {
       iconLink.href = brandIconSrc;
     }
     setBrandIconFailed(false);
-  }, [siteName, siteBrandTag, brandIconSrc]);
+  }, [siteName, siteBrandTag, brandIconSrc, accent.glowRgb]);
 
   const favoriteIds = useMemo(
     () => new Set(favorites.map((c) => c.id)),
@@ -652,6 +694,7 @@ export default function App() {
     setFavorites((prev) => {
       const exists = prev.some((c) => c.id === channelId);
       if (exists) {
+        if (firebaseUid) void removeUserFavoriteFromFirestore(firebaseUid, channelId);
         return prev.filter((c) => c.id !== channelId);
       }
       const found =
@@ -661,6 +704,7 @@ export default function App() {
         searchResults?.find((c) => c.id === channelId) ||
         (activeChannel?.id === channelId ? activeChannel : undefined);
       if (!found) return prev;
+      if (firebaseUid) void saveUserFavoriteToFirestore(firebaseUid, found);
       return [found, ...prev];
     });
   };

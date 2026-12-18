@@ -16,9 +16,14 @@ import type { PublicSiteConfig } from '../types/config';
 import { getAccentPalette, getSiteTemplate, type SiteTemplateDef } from '../utils/accentTheme';
 
 function updateSpotlightCoords(e: ReactPointerEvent<HTMLElement>) {
-  const rect = e.currentTarget.getBoundingClientRect();
-  e.currentTarget.style.setProperty('--mx', `${e.clientX - rect.left}px`);
-  e.currentTarget.style.setProperty('--my', `${e.clientY - rect.top}px`);
+  const el = e.currentTarget;
+  const clientX = e.clientX;
+  const clientY = e.clientY;
+  window.requestAnimationFrame(() => {
+    const rect = el.getBoundingClientRect();
+    el.style.setProperty('--mx', `${(clientX - rect.left).toFixed(1)}px`);
+    el.style.setProperty('--my', `${(clientY - rect.top).toFixed(1)}px`);
+  });
 }
 
 interface AndroidTvHomeProps {

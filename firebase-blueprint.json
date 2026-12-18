@@ -1,0 +1,123 @@
+{
+  "entities": {
+    "SiteConfig": {
+      "title": "SiteConfig",
+      "description": "Public platform branding, theme template, watermark schedule, playback defaults, and curation arrays (no secrets or PII).",
+      "type": "object",
+      "properties": {
+        "siteName": { "type": "string", "description": "Display name of the platform" },
+        "siteBrandTag": { "type": "string", "description": "Short brand tag shown beside logo" },
+        "siteSubtitle": { "type": "string", "description": "Short Arabic description" },
+        "copyrightText": { "type": "string", "description": "Footer copyright notice" },
+        "logoUrl": { "type": "string", "description": "Relative or HTTPS URL for site icon" },
+        "splashEnabled": { "type": "boolean" },
+        "splashPosterUrl": { "type": "string" },
+        "splashDurationMs": { "type": "number" },
+        "heroTitle": { "type": "string" },
+        "heroSubtitle": { "type": "string" },
+        "siteTemplate": { "type": "string" },
+        "accentPreset": { "type": "string" },
+        "motionEnabled": { "type": "boolean" },
+        "watermarkEnabled": { "type": "boolean" },
+        "watermarkUrl": { "type": "string", "description": "Relative /api/uploads/ or HTTPS URL (never base64)" },
+        "watermarkPosition": { "type": "string" },
+        "watermarkX": { "type": "number" },
+        "watermarkY": { "type": "number" },
+        "watermarkOpacity": { "type": "number" },
+        "watermarkSize": { "type": "string" },
+        "watermarkScale": { "type": "number" },
+        "watermarkAnimation": { "type": "string" },
+        "watermarkShowLabel": { "type": "boolean" },
+        "watermarkGlassBox": { "type": "boolean" },
+        "watermarkDisplayMode": { "type": "string" },
+        "watermarkInitialDelaySec": { "type": "number" },
+        "watermarkVisibleSec": { "type": "number" },
+        "watermarkHiddenSec": { "type": "number" },
+        "watermarkRepeatCount": { "type": "number" },
+        "watermarkTransition": { "type": "string" },
+        "defaultEngine": { "type": "string" },
+        "smartAbrEnabled": { "type": "boolean" },
+        "maxQualityCap": { "type": "string" },
+        "autoFailoverEnabled": { "type": "boolean" },
+        "lockPlayingStream": { "type": "boolean" },
+        "autoPlayOnSelect": { "type": "boolean" },
+        "defaultMuted": { "type": "boolean" },
+        "fgCode": { "type": "string" },
+        "autoAcceptTerms": { "type": "boolean" },
+        "syncIntervalSeconds": { "type": "number" },
+        "useFirecrawlIfAvailable": { "type": "boolean" },
+        "defaultTopicId": { "type": "string" },
+        "pinnedTopicIds": { "type": "array", "items": { "type": "string" } },
+        "hiddenTopicIds": { "type": "array", "items": { "type": "string" } },
+        "hiddenChannelIds": { "type": "array", "items": { "type": "string" } },
+        "featuredChannelIds": { "type": "array", "items": { "type": "string" } },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string" }
+      },
+      "required": ["siteName", "siteTemplate", "accentPreset", "watermarkEnabled", "updatedAt"]
+    },
+    "CustomChannel": {
+      "title": "CustomChannel",
+      "description": "Admin-defined live TV or radio channel metadata and stream endpoints.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "topicId": { "type": "string" },
+        "type": { "type": "string", "enum": ["tv", "radio"] },
+        "logoUrl": { "type": "string" },
+        "featured": { "type": "boolean" },
+        "servers": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string" }
+      },
+      "required": ["id", "name", "topicId", "type", "servers"]
+    },
+    "FavoriteChannel": {
+      "title": "FavoriteChannel",
+      "description": "Per-user synced favorite channel reference.",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string" },
+        "name": { "type": "string" },
+        "topicId": { "type": "string" },
+        "type": { "type": "string", "enum": ["tv", "radio"] },
+        "logoUrl": { "type": "string" },
+        "addedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelId", "name", "type"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Allowlisted administrator record managed outside client write access.",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "enum": ["admin"] },
+        "email": { "type": "string" }
+      },
+      "required": ["role"]
+    }
+  },
+  "firestore": {
+    "/siteConfig/{configId}": {
+      "schema": "SiteConfig",
+      "description": "Publicly readable platform configuration (singleton doc 'main'), writable only by verified admin."
+    },
+    "/customChannels/{channelId}": {
+      "schema": "CustomChannel",
+      "description": "Publicly readable custom channels, writable only by verified admin."
+    },
+    "/userFavorites/{userId}/channels/{channelId}": {
+      "schema": "FavoriteChannel",
+      "description": "Owner-only synced favorite channels for signed-in viewers."
+    },
+    "/admins/{uid}": {
+      "schema": "AdminRecord",
+      "description": "Admin allowlist docs readable only by matching authenticated UID, never writable by clients."
+    },
+    "/test/{docId}": {
+      "schema": "SiteConfig",
+      "description": "Startup connection probe doc (no PII, read-only)."
+    }
+  }
+}

@@ -37,6 +37,7 @@ import {
   resolveInitialEngine,
   type ConcretePlayerEngine,
 } from '../utils/playerEngines';
+import { evaluateWatermarkSchedule } from '../utils/watermarkSchedule';
 
 interface QualityOption {
   id: number;
@@ -265,6 +266,7 @@ export function VideoStage({
   const [backdropFailed, setBackdropFailed] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
   const [watermarkFailed, setWatermarkFailed] = useState(false);
+  const [wmScheduledVisible, setWmScheduledVisible] = useState(true);
   const [qualities, setQualities] = useState<QualityOption[]>([]);
   const [selectedQuality, setSelectedQuality] = useState<number>(-1);
   const [liveResolutionHeight, setLiveResolutionHeight] = useState<number>(0);
@@ -286,6 +288,54 @@ export function VideoStage({
   useEffect(() => {
     setWatermarkFailed(false);
   }, [siteConfig?.watermarkUrl, siteConfig?.logoUrl]);
+
+  // Deterministic Watermark Timer / Schedule (works across ALL player engines & fullscreen)
+  useEffect(() => {
+    const params = {
+      enabled: siteConfig?.watermarkEnabled ?? true,
+      displayMode: siteConfig?.watermarkDisplayMode || 'always',
+      initialDelaySec: siteConfig?.watermarkInitialDelaySec ?? 0,
+      visibleSec: siteConfig?.watermarkVisibleSec ?? 12,
+      hiddenSec: siteConfig?.watermarkHiddenSec ?? 18,
+      repeatCount: siteConfig?.watermarkRepeatCount ?? 0,
+    };
+
+    if (!params.enabled) {
+      setWmScheduledVisible(false);
+      return;
+    }
+    if (params.displayMode === 'always') {
+      setWmScheduledVisible(true);
+      return;
+    }
+
+    const startedAt = Date.now();
+    let timerId: number | null = null;
+    let cancelled = false;
+
+    const tick = () => {
+      if (cancelled) return;
+      const state = evaluateWatermarkSchedule(params, Date.now() - startedAt);
+      setWmScheduledVisible(state.visible);
+      if (state.nextTransitionMs !== null) {
+        timerId = window.setTimeout(tick, Math.max(25, state.nextTransitionMs));
+      }
+    };
+
+    tick();
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [
+    channel?.id,
+    siteConfig?.watermarkEnabled,
+    siteConfig?.watermarkDisplayMode,
+    siteConfig?.watermarkInitialDelaySec,
+    siteConfig?.watermarkVisibleSec,
+    siteConfig?.watermarkHiddenSec,
+    siteConfig?.watermarkRepeatCount,
+  ]);
 
   useEffect(() => {
     if (!abrNotice) return;
@@ -1514,49 +1564,64 @@ export function VideoStage({
           />
         )}
 
-        {/* Persistent Site Watermark Logo Overlay (Custom X/Y + 8 Animated Packs, works on ALL player engines & fullscreen) */}
-        {(siteConfig?.watermarkEnabled ?? true) && !watermarkFailed && (
-          <div
-            data-player-watermark="true"
-            style={{
-              opacity: siteConfig?.watermarkOpacity ?? 0.9,
-              ...(siteConfig?.watermarkPosition === 'custom'
-                ? {
-                    left: `${Math.max(4, Math.min(96, siteConfig.watermarkX ?? 93))}%`,
-                    top: `${Math.max(4, Math.min(96, siteConfig.watermarkY ?? 8))}%`,
-                    transform: 'translate(-50%, -50%)',
-                  }
-                : undefined),
-            }}
-            className={`pointer-events-none select-none absolute z-40 ${getWatermarkPositionClass(
-              siteConfig?.watermarkPosition || 'top-right'
-            )}`}
-          >
+        {/* Persistent Site Watermark Logo Overlay (Unified across ALL engines + Fullscreen + Timer + Scale + Glass/Transparent) */}
+        {(siteConfig?.watermarkEnabled ?? true) && !watermarkFailed && (() => {
+          const isCustomPos = siteConfig?.watermarkPosition === 'custom';
+          const wmScale = Math.max(0.5, Math.min(2.2, siteConfig?.watermarkScale ?? 1));
+          const wmOpacity = wmScheduledVisible ? (siteConfig?.watermarkOpacity ?? 0.9) : 0;
+          const useGlassBox = siteConfig?.watermarkGlassBox ?? true;
+          const wmTransition = siteConfig?.watermarkTransition || 'fade';
+          const baseTransform = isCustomPos ? 'translate(-50%, -50%) ' : '';
+          return (
             <div
-              className={`relative flex items-center gap-2 rounded-xl bg-black/35 backdrop-blur-[2px] border border-white/12 p-1 sm:p-1.5 shadow-lg shadow-black/50 wm-anim-${
-                siteConfig?.watermarkAnimation || 'shine'
-              }`}
+              data-player-watermark="true"
+              data-wm-visible={wmScheduledVisible ? 'true' : 'false'}
+              aria-hidden={!wmScheduledVisible}
+              style={{
+                opacity: wmOpacity,
+                transform: `${baseTransform}scale(${wmScale})`,
+                transformOrigin: isCustomPos ? 'center center' : undefined,
+                ...(isCustomPos
+                  ? {
+                      left: `${Math.max(4, Math.min(96, siteConfig?.watermarkX ?? 93))}%`,
+                      top: `${Math.max(4, Math.min(96, siteConfig?.watermarkY ?? 8))}%`,
+                    }
+                  : undefined),
+              }}
+              className={`pointer-events-none select-none absolute z-40 wm-transition-base wm-transition-${wmTransition} ${
+                wmScheduledVisible ? 'wm-shown' : 'wm-hidden'
+              } ${getWatermarkPositionClass(siteConfig?.watermarkPosition || 'top-right')}`}
             >
-              <img
-                src={siteConfig?.watermarkUrl || siteConfig?.logoUrl || DEFAULT_WATERMARK_LOGO}
-                alt={siteConfig?.siteName || 'ميمي'}
-                referrerPolicy="no-referrer"
-                onError={() => setWatermarkFailed(true)}
-                className={`${getWatermarkSizeClass(
-                  siteConfig?.watermarkSize || 'md'
-                )} rounded-lg object-cover shrink-0`}
-              />
-              {(siteConfig?.watermarkShowLabel ?? true) && (
-                <span
-                  dir="ltr"
-                  className="hidden sm:inline font-display text-[11px] font-extrabold tracking-wide text-white/95 pl-1 drop-shadow whitespace-nowrap"
-                >
-                  {siteConfig?.siteBrandTag || 'MEMI'}
-                </span>
-              )}
+              <div
+                className={`relative flex items-center gap-2 p-1 sm:p-1.5 wm-anim-${
+                  siteConfig?.watermarkAnimation || 'shine'
+                } ${
+                  useGlassBox
+                    ? 'rounded-xl bg-black/38 backdrop-blur-[3px] border border-white/15 shadow-lg shadow-black/50'
+                    : 'rounded-xl bg-transparent drop-shadow-[0_4px_12px_rgba(0,0,0,0.85)]'
+                }`}
+              >
+                <img
+                  src={siteConfig?.watermarkUrl || siteConfig?.logoUrl || DEFAULT_WATERMARK_LOGO}
+                  alt={siteConfig?.siteName || 'ميمي'}
+                  referrerPolicy="no-referrer"
+                  onError={() => setWatermarkFailed(true)}
+                  className={`${getWatermarkSizeClass(
+                    siteConfig?.watermarkSize || 'md'
+                  )} ${useGlassBox ? 'rounded-lg' : ''} object-contain shrink-0`}
+                />
+                {(siteConfig?.watermarkShowLabel ?? true) && (
+                  <span
+                    dir="ltr"
+                    className="hidden sm:inline font-display text-[11px] font-extrabold tracking-wide text-white/95 pl-1 drop-shadow whitespace-nowrap"
+                  >
+                    {siteConfig?.siteBrandTag || 'MEMI'}
+                  </span>
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Adaptive Quality Toast Notice (compact, non-blocking) */}
         {abrNotice && smartAbrEnabled && channel && (

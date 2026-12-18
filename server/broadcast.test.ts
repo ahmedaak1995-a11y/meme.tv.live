@@ -21,6 +21,11 @@ import {
   mapExtraServerToStreamSource,
 } from './adminStore';
 import { getAccentPalette, getSiteTemplate, SITE_TEMPLATES } from '../src/utils/accentTheme';
+import { evaluateWatermarkSchedule } from '../src/utils/watermarkSchedule';
+import {
+  detectCornerBackgroundColor,
+  removeBackgroundFromPixels,
+} from '../src/utils/bgRemover';
 
 test('parseChannelSources parses primary JSON ClearKey DASH source and backup HLS sources', () => {
   const primaryJson = JSON.stringify({
@@ -349,4 +354,117 @@ test('adminStore.updateConfig clamps and persists new template, watermark, copyr
     });
   }
 });
+
+test('evaluateWatermarkSchedule handles always, interval cycles, initial delay, and timed repeat caps', () => {
+  const always = evaluateWatermarkSchedule(
+    { enabled: true, displayMode: 'always', initialDelaySec: 5, visibleSec: 2, hiddenSec: 2, repeatCount: 1 },
+    999999
+  );
+  assert.equal(always.visible, true);
+  assert.equal(always.phase, 'always');
+
+  const disabled = evaluateWatermarkSchedule(
+    { enabled: false, displayMode: 'always', initialDelaySec: 0, visibleSec: 5, hiddenSec: 5, repeatCount: 0 },
+    0
+  );
+  assert.equal(disabled.visible, false);
+  assert.equal(disabled.phase, 'disabled');
+
+  const sched = {
+    enabled: true,
+    displayMode: 'timed' as const,
+    initialDelaySec: 2,
+    visibleSec: 5,
+    hiddenSec: 4,
+    repeatCount: 2,
+  };
+  assert.equal(evaluateWatermarkSchedule(sched, 500).phase, 'delay');
+  assert.equal(evaluateWatermarkSchedule(sched, 500).visible, false);
+  assert.equal(evaluateWatermarkSchedule(sched, 2500).visible, true);
+  assert.equal(evaluateWatermarkSchedule(sched, 2500).cycleIndex, 1);
+  assert.equal(evaluateWatermarkSchedule(sched, 7500).visible, false);
+  assert.equal(evaluateWatermarkSchedule(sched, 7500).phase, 'hidden');
+  assert.equal(evaluateWatermarkSchedule(sched, 11500).visible, true);
+  assert.equal(evaluateWatermarkSchedule(sched, 11500).cycleIndex, 2);
+  assert.equal(evaluateWatermarkSchedule(sched, 16500).visible, false);
+  assert.equal(evaluateWatermarkSchedule(sched, 16500).phase, 'done');
+  assert.equal(evaluateWatermarkSchedule(sched, 16500).nextTransitionMs, null);
+});
+
+test('removeBackgroundFromPixels clears contiguous white background while preserving enclosed white center', () => {
+  // 5x5 RGBA image: white border, dark ring at coords (1..3,1..3), white center pixel (2,2)
+  const w = 5;
+  const h = 5;
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const idx = (y * w + x) * 4;
+      const isRing = x >= 1 && x <= 3 && y >= 1 && y <= 3 && !(x === 2 && y === 2);
+      if (isRing) {
+        data[idx] = 20;
+        data[idx + 1] = 24;
+        data[idx + 2] = 40;
+        data[idx + 3] = 255;
+      } else {
+        data[idx] = 255;
+        data[idx + 1] = 255;
+        data[idx + 2] = 255;
+        data[idx + 3] = 255;
+      }
+    }
+  }
+
+  const corner = detectCornerBackgroundColor(data, w, h);
+  assert.deepEqual(corner, { r: 255, g: 255, b: 255 });
+
+  const { removedPixels } = removeBackgroundFromPixels(data, w, h, {
+    tolerance: 30,
+    feather: 10,
+    contiguousOnly: true,
+  });
+  // 16 outer border pixels cleared; dark ring (8) + enclosed white center (1) preserved
+  assert.equal(removedPixels, 16);
+  assert.equal(data[(0 * w + 0) * 4 + 3], 0);
+  assert.equal(data[(2 * w + 2) * 4 + 3], 255);
+  assert.equal(data[(1 * w + 1) * 4 + 3], 255);
+});
+
+test('adminStore.updateConfig clamps new watermark timer, scale, transition, and glassBox fields', () => {
+  const prev = adminStore.getPublicConfig();
+  try {
+    const updated = adminStore.updateConfig({
+      watermarkScale: 9.5, // clamps to 2.2
+      watermarkGlassBox: false,
+      watermarkDisplayMode: 'interval',
+      watermarkInitialDelaySec: -10, // clamps to 0
+      watermarkVisibleSec: 0, // clamps to 1
+      watermarkHiddenSec: 9999, // clamps to 600
+      watermarkRepeatCount: 99, // clamps to 50
+      watermarkTransition: 'blur',
+      watermarkAnimation: 'neon-ring',
+    });
+    assert.equal(updated.watermarkScale, 2.2);
+    assert.equal(updated.watermarkGlassBox, false);
+    assert.equal(updated.watermarkDisplayMode, 'interval');
+    assert.equal(updated.watermarkInitialDelaySec, 0);
+    assert.equal(updated.watermarkVisibleSec, 1);
+    assert.equal(updated.watermarkHiddenSec, 600);
+    assert.equal(updated.watermarkRepeatCount, 50);
+    assert.equal(updated.watermarkTransition, 'blur');
+    assert.equal(updated.watermarkAnimation, 'neon-ring');
+  } finally {
+    adminStore.updateConfig({
+      watermarkScale: prev.watermarkScale,
+      watermarkGlassBox: prev.watermarkGlassBox,
+      watermarkDisplayMode: prev.watermarkDisplayMode,
+      watermarkInitialDelaySec: prev.watermarkInitialDelaySec,
+      watermarkVisibleSec: prev.watermarkVisibleSec,
+      watermarkHiddenSec: prev.watermarkHiddenSec,
+      watermarkRepeatCount: prev.watermarkRepeatCount,
+      watermarkTransition: prev.watermarkTransition,
+      watermarkAnimation: prev.watermarkAnimation,
+    });
+  }
+});
+
 

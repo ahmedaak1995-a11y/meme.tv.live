@@ -3,6 +3,8 @@ import {
   Activity,
   ArrowRight,
   CheckCircle2,
+  Cloud,
+  Eraser,
   Eye,
   EyeOff,
   Image as ImageIcon,
@@ -12,6 +14,8 @@ import {
   Move,
   Palette,
   Pin,
+  Pipette,
+  Play,
   Plus,
   Radio,
   RefreshCw,
@@ -22,11 +26,13 @@ import {
   Shield,
   SlidersHorizontal,
   Sparkles,
+  Timer,
   Trash2,
   Tv,
   Upload,
   Wifi,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import type { BroadcastChannel, BroadcastTopic, PlayerEngineId } from '../types/broadcast';
 import type {
   AccentPreset,
@@ -38,10 +44,25 @@ import type {
   QualityCapOption,
   SiteTemplateId,
   WatermarkAnimation,
+  WatermarkDisplayMode,
   WatermarkPosition,
   WatermarkSize,
+  WatermarkTransition,
 } from '../types/config';
 import { ACCENT_PALETTES, SITE_TEMPLATES, getAccentPalette } from '../utils/accentTheme';
+import {
+  isVerifiedAdminUser,
+  observeAuth,
+  saveSiteConfigToFirestore,
+  signInWithGoogleAccount,
+  signOutFirebase,
+} from '../firebase';
+import {
+  hexToRgb,
+  processImageRemoveBackground,
+  type RgbColor,
+} from '../utils/bgRemover';
+import { evaluateWatermarkSchedule } from '../utils/watermarkSchedule';
 
 interface AdminPanelProps {
   onExit: () => void;
@@ -101,6 +122,21 @@ const ANIMATION_PACKS: Array<{ id: WatermarkAnimation; label: string; desc: stri
   { id: 'bounce', label: 'قفزة مرنة', desc: 'ارتداد رياضي نشط' },
   { id: 'tv-bug', label: 'ختم القنوات', desc: 'إشارة بث رسمية متقطعة' },
   { id: 'sweep', label: 'حزمة ماسية', desc: 'طفو + توهّج + لمعة' },
+  { id: 'neon-ring', label: 'حلقة نيون', desc: 'إطار مضيء بلون القالب' },
+  { id: 'cinematic-fade', label: 'إشراقة سينمائية', desc: 'تباين ضوئي متدرج' },
+];
+
+const DISPLAY_MODE_OPTIONS: Array<{ id: WatermarkDisplayMode; label: string; desc: string }> = [
+  { id: 'always', label: 'ظاهر دائماً', desc: 'يبقى الشعار معروضاً طوال البث' },
+  { id: 'interval', label: 'ظهور واختفاء متكرر', desc: 'يظهر لمدة محددة ثم يختفي ويعود' },
+  { id: 'timed', label: 'مؤقت بعدد مرات', desc: 'يتكرر عدداً محدداً من المرات ثم يختفي' },
+];
+
+const TRANSITION_OPTIONS: Array<{ id: WatermarkTransition; label: string }> = [
+  { id: 'fade', label: 'تلاشي ناعم (Fade)' },
+  { id: 'slide', label: 'انزلاق علوي (Slide)' },
+  { id: 'zoom', label: 'تكبير متدرج (Zoom)' },
+  { id: 'blur', label: 'ضبابية سينمائية (Blur)' },
 ];
 
 const QUALITY_CAP_OPTIONS: Array<{ id: QualityCapOption; label: string }> = [
@@ -188,11 +224,34 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
   const [loadingBrowseChannels, setLoadingBrowseChannels] = useState(false);
   const [channelSearch, setChannelSearch] = useState('');
 
-  // Watermark upload & free-drag preview refs
+  // Watermark upload, free-drag preview, background removal studio & timer simulation
   const previewBoxRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const bgCanvasRef = useRef<HTMLCanvasElement>(null);
   const draggingWmRef = useRef(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
+
+  // Firebase Google Auth state for live Firestore cloud sync
+  const [fbUser, setFbUser] = useState<User | null>(null);
+  const [syncingCloud, setSyncingCloud] = useState(false);
+  const isCloudAdmin = isVerifiedAdminUser(fbUser);
+
+  // Background removal studio state
+  const [bgSourceDataUrl, setBgSourceDataUrl] = useState<string | null>(null);
+  const [bgResultDataUrl, setBgResultDataUrl] = useState<string | null>(null);
+  const [bgEnabled, setBgEnabled] = useState(false);
+  const [bgTolerance, setBgTolerance] = useState(44);
+  const [bgFeather, setBgFeather] = useState(18);
+  const [bgContiguous, setBgContiguous] = useState(true);
+  const [bgTargetHex, setBgTargetHex] = useState<string | null>(null);
+  const [bgDetectedHex, setBgDetectedHex] = useState<string>('#ffffff');
+  const [bgRemovedPct, setBgRemovedPct] = useState<number>(0);
+  const [bgProcessing, setBgProcessing] = useState(false);
+
+  // Live timer simulation state inside 16:9 preview
+  const [simRunning, setSimRunning] = useState(false);
+  const [simVisible, setSimVisible] = useState(true);
+  const [simPhaseLabel, setSimPhaseLabel] = useState<string>('معاينة مباشرة');
 
   const showToast = useCallback((kind: 'ok' | 'err', text: string) => {
     setNotice({ kind, text });
@@ -269,10 +328,104 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
   }, [token, crawler?.running, refreshCrawler, loadTopicsList]);
 
   useEffect(() => {
+    const unsub = observeAuth((u) => setFbUser(u));
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
     if (token && tab === 'curation' && browseTopicId) {
       void loadChannelsForCuration(browseTopicId);
     }
   }, [token, tab, browseTopicId, loadChannelsForCuration]);
+
+  // Run client-side background removal whenever parameters change in the studio
+  useEffect(() => {
+    if (!bgSourceDataUrl) {
+      setBgResultDataUrl(null);
+      setBgRemovedPct(0);
+      return;
+    }
+    if (!bgEnabled) {
+      setBgResultDataUrl(bgSourceDataUrl);
+      setBgRemovedPct(0);
+      return;
+    }
+    let cancelled = false;
+    setBgProcessing(true);
+    const targetRgb: RgbColor | undefined = bgTargetHex ? hexToRgb(bgTargetHex) || undefined : undefined;
+    void processImageRemoveBackground(bgSourceDataUrl, {
+      targetColor: targetRgb,
+      tolerance: bgTolerance,
+      feather: bgFeather,
+      contiguousOnly: bgContiguous,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        setBgResultDataUrl(res.dataUrl);
+        setBgDetectedHex(res.detectedHex);
+        setBgRemovedPct(res.removedPct);
+      })
+      .catch(() => {
+        if (!cancelled) showToast('err', 'تعذر معالجة تفريغ الخلفية');
+      })
+      .finally(() => {
+        if (!cancelled) setBgProcessing(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bgSourceDataUrl, bgEnabled, bgTolerance, bgFeather, bgContiguous, bgTargetHex, showToast]);
+
+  // Live watermark timer simulation inside preview box
+  useEffect(() => {
+    if (!simRunning || !config) {
+      setSimVisible(true);
+      setSimPhaseLabel('معاينة مباشرة');
+      return;
+    }
+    const params = {
+      enabled: config.watermarkEnabled,
+      displayMode: config.watermarkDisplayMode || 'always',
+      initialDelaySec: config.watermarkInitialDelaySec ?? 0,
+      visibleSec: config.watermarkVisibleSec ?? 12,
+      hiddenSec: config.watermarkHiddenSec ?? 18,
+      repeatCount: config.watermarkRepeatCount ?? 0,
+    };
+    const startedAt = Date.now();
+    let timerId: number | null = null;
+    let cancelled = false;
+
+    const tick = () => {
+      if (cancelled) return;
+      const state = evaluateWatermarkSchedule(params, Date.now() - startedAt);
+      setSimVisible(state.visible);
+      if (state.phase === 'delay') setSimPhaseLabel('انتظار الظهور الأول');
+      else if (state.phase === 'showing') setSimPhaseLabel(`ظاهر · دورة ${state.cycleIndex}`);
+      else if (state.phase === 'hidden') setSimPhaseLabel(`مخفي مؤقتاً · بعد دورة ${state.cycleIndex}`);
+      else if (state.phase === 'done') setSimPhaseLabel('انتهت الدورات المحددة');
+      else setSimPhaseLabel('ظاهر دائماً');
+
+      if (state.nextTransitionMs !== null) {
+        timerId = window.setTimeout(tick, Math.max(25, state.nextTransitionMs));
+      } else {
+        setSimRunning(false);
+      }
+    };
+
+    tick();
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [
+    simRunning,
+    config?.watermarkEnabled,
+    config?.watermarkDisplayMode,
+    config?.watermarkInitialDelaySec,
+    config?.watermarkVisibleSec,
+    config?.watermarkHiddenSec,
+    config?.watermarkRepeatCount,
+  ]);
 
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
@@ -348,8 +501,16 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
         watermarkY: config.watermarkY,
         watermarkOpacity: config.watermarkOpacity,
         watermarkSize: config.watermarkSize,
+        watermarkScale: config.watermarkScale ?? 1,
         watermarkAnimation: config.watermarkAnimation,
         watermarkShowLabel: config.watermarkShowLabel,
+        watermarkGlassBox: config.watermarkGlassBox ?? true,
+        watermarkDisplayMode: config.watermarkDisplayMode || 'always',
+        watermarkInitialDelaySec: config.watermarkInitialDelaySec ?? 0,
+        watermarkVisibleSec: config.watermarkVisibleSec ?? 12,
+        watermarkHiddenSec: config.watermarkHiddenSec ?? 18,
+        watermarkRepeatCount: config.watermarkRepeatCount ?? 0,
+        watermarkTransition: config.watermarkTransition || 'fade',
         defaultEngine: config.defaultEngine,
         smartAbrEnabled: config.smartAbrEnabled,
         maxQualityCap: config.maxQualityCap,
@@ -379,11 +540,48 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       }
       setConfig(data.config);
       onConfigUpdated(data.config);
+      if (isCloudAdmin) {
+        try {
+          await saveSiteConfigToFirestore(data.config);
+          showToast('ok', 'تم الحفظ محلياً ومزامنة قاعدة البيانات السحابية فوراً');
+          return;
+        } catch {
+          showToast('err', 'تم الحفظ محلياً، تعذرت المزامنة مع السحابة');
+          return;
+        }
+      }
       showToast('ok', 'تم حفظ الإعدادات وتطبيقها فوراً على المنصة');
     } catch {
       showToast('err', 'حدث خطأ أثناء الحفظ');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleCloudGoogleSignIn = async () => {
+    try {
+      const user = await signInWithGoogleAccount();
+      setFbUser(user);
+      if (isVerifiedAdminUser(user)) {
+        showToast('ok', 'تم ربط حساب المسؤول بقاعدة البيانات السحابية');
+      } else {
+        showToast('err', 'تم الدخول لكن هذا الحساب ليس مسؤول قاعدة البيانات المصرّح به');
+      }
+    } catch {
+      showToast('err', 'تعذر تسجيل الدخول عبر Google');
+    }
+  };
+
+  const handleCloudPushNow = async () => {
+    if (!config) return;
+    setSyncingCloud(true);
+    try {
+      await saveSiteConfigToFirestore(config);
+      showToast('ok', 'تمت مزامنة كافة الإعدادات والقوالب مع قاعدة البيانات السحابية');
+    } catch {
+      showToast('err', 'فشلت المزامنة — تأكد من الدخول بحساب المسؤول المصرّح به');
+    } finally {
+      setSyncingCloud(false);
     }
   };
 
@@ -579,7 +777,6 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       showToast('err', 'الحد الأقصى لحجم الصورة هو 2 ميجابايت');
       return;
     }
-    setUploadingLogo(true);
     try {
       const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
@@ -587,23 +784,93 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
         reader.onerror = () => reject(new Error('تعذر قراءة الملف'));
         reader.readAsDataURL(file);
       });
+      // Open inside the background-removal studio so admin can inspect & optionally remove background
+      setBgSourceDataUrl(dataUrl);
+      setBgTargetHex(null);
+      setBgEnabled(true);
+      showToast('ok', 'تم تحميل الصورة في أداة التفريغ — عدّل الشفافية ثم اضغط اعتماد ورفع');
+    } catch {
+      showToast('err', 'تعذر قراءة ملف الصورة');
+    }
+  };
+
+  const handleLoadCurrentLogoIntoStudio = () => {
+    if (!config) return;
+    const currentUrl = config.watermarkUrl || config.logoUrl;
+    if (!currentUrl) return;
+    setBgSourceDataUrl(currentUrl);
+    setBgTargetHex(null);
+    setBgEnabled(true);
+  };
+
+  const handleCommitStudioLogo = async () => {
+    const dataToUpload = bgResultDataUrl || bgSourceDataUrl;
+    if (!dataToUpload || !token || !config) return;
+    setUploadingLogo(true);
+    try {
+      let uploadPayload = dataToUpload;
+      if (!dataToUpload.startsWith('data:')) {
+        // Convert existing URL to PNG dataUrl via canvas before uploading
+        const res = await processImageRemoveBackground(dataToUpload, {
+          tolerance: bgEnabled ? bgTolerance : 0,
+          feather: bgEnabled ? bgFeather : 0,
+          contiguousOnly: bgContiguous,
+          targetColor: bgTargetHex ? hexToRgb(bgTargetHex) || undefined : undefined,
+        });
+        uploadPayload = res.dataUrl;
+      }
       const res = await fetch('/api/admin/upload-logo', {
         method: 'POST',
         headers: authHeaders(token),
-        body: JSON.stringify({ dataUrl }),
+        body: JSON.stringify({ dataUrl: uploadPayload }),
       });
       const data = (await res.json()) as { url?: string; error?: string };
       if (!res.ok || !data.url) {
         showToast('err', data.error || 'تعذر رفع الشعار');
         return;
       }
-      setConfig({ ...config, watermarkUrl: data.url, watermarkEnabled: true });
-      showToast('ok', 'تم رفع الشعار بنجاح — اضغط حفظ إعدادات الشعار لتطبيقه');
+      setConfig({
+        ...config,
+        watermarkUrl: data.url,
+        watermarkEnabled: true,
+        watermarkGlassBox: bgEnabled ? false : (config.watermarkGlassBox ?? true),
+      });
+      setBgSourceDataUrl(null);
+      setBgResultDataUrl(null);
+      showToast('ok', 'تم رفع الشعار المفرّغ بنجاح — اضغط حفظ لتطبيقه على جميع المشغلات');
     } catch {
       showToast('err', 'حدث خطأ أثناء رفع الصورة');
     } finally {
       setUploadingLogo(false);
     }
+  };
+
+  const handlePickBgColorFromPreview = (e: ReactPointerEvent<HTMLImageElement>) => {
+    const img = e.currentTarget;
+    const src = bgSourceDataUrl;
+    if (!src) return;
+    const rect = img.getBoundingClientRect();
+    const rx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    const ry = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+    const loader = new Image();
+    loader.crossOrigin = 'anonymous';
+    loader.onload = () => {
+      const canvas = bgCanvasRef.current || document.createElement('canvas');
+      canvas.width = loader.naturalWidth || 1;
+      canvas.height = loader.naturalHeight || 1;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return;
+      ctx.drawImage(loader, 0, 0);
+      const px = Math.min(canvas.width - 1, Math.floor(rx * canvas.width));
+      const py = Math.min(canvas.height - 1, Math.floor(ry * canvas.height));
+      const pixel = ctx.getImageData(px, py, 1, 1).data;
+      const hex = `#${[pixel[0], pixel[1], pixel[2]]
+        .map((n) => n.toString(16).padStart(2, '0'))
+        .join('')}`;
+      setBgTargetHex(hex);
+      setBgEnabled(true);
+    };
+    loader.src = src;
   };
 
   const updateWmFromPointer = (clientX: number, clientY: number) => {
@@ -875,6 +1142,58 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                 <div className="mt-1 font-mono-num text-2xl font-extrabold text-amber-400">
                   {crawler?.verifiedServersCount ?? 0}
                 </div>
+              </div>
+            </div>
+
+            {/* Cloud Firestore Real-Time Database Card */}
+            <div className="rounded-2xl border border-emerald-400/20 bg-emerald-500/[0.06] p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300">
+                  <Cloud className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-white">
+                    قاعدة البيانات السحابية الحقيقية (Firestore)
+                  </h3>
+                  <p className="text-xs text-slate-300 mt-0.5">
+                    {isCloudAdmin
+                      ? `متصل بحساب المسؤول (${fbUser?.email}) — يتم حفظ ومزامنة التعديلات لحظياً`
+                      : fbUser
+                        ? `تم تسجيل الدخول بـ (${fbUser.email}) — غير مصرّح له بالكتابة على الإعدادات`
+                        : 'اربط حساب Google المسؤول لتفعيل المزامنة السحابية الفورية لجميع المشغلات والأجهزة'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {!fbUser ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleCloudGoogleSignIn()}
+                    className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-emerald-500 transition-colors"
+                  >
+                    ربط حساب Google المسؤول
+                  </button>
+                ) : (
+                  <>
+                    {isCloudAdmin && (
+                      <button
+                        type="button"
+                        disabled={syncingCloud}
+                        onClick={() => void handleCloudPushNow()}
+                        className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-emerald-500 disabled:opacity-60"
+                      >
+                        {syncingCloud ? 'جارٍ المزامنة...' : 'مزامنة الإعدادات الآن'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void signOutFirebase()}
+                      className="rounded-xl border border-white/15 bg-white/8 px-3 py-2 text-xs font-bold text-slate-200 hover:bg-white/15"
+                    >
+                      فصل Google
+                    </button>
+                  </>
+                )}
               </div>
             </div>
 
@@ -1202,19 +1521,20 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
           </div>
         )}
 
-        {/* TAB 3: Player Watermark Logo (Upload + Free Drag + 8 Animated Packs) */}
+        {/* TAB 3: Player Watermark Logo (Upload + Background Removal Studio + Free Drag + Timer/Schedule + 10 Animated Packs) */}
         {tab === 'watermark' && (
-          <div className="rounded-2xl border border-white/10 bg-[#0F111E] p-5 sm:p-6 space-y-5">
+          <div className="rounded-2xl border border-white/10 bg-[#0F111E] p-5 sm:p-6 space-y-6">
+            <canvas ref={bgCanvasRef} className="hidden" aria-hidden="true" />
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="font-display text-xl font-extrabold text-white">
-                  شعار المشغل المائي والحزم المتحركة
+                  استوديو شعار المشغل الموحد
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  ارفع شعارك مباشرة، واسحبه بحرية داخل المعاينة لتحديد مكانه الدقيق مع اختيار حزمة الحركة المناسبة.
+                  ارفع شعارك، فرّغ خلفيته تلقائياً، تحكم في مكانه ومؤقت ظهوره وتكراره — يُطبّق بنفس التنسيق على جميع المشغلات وملء الشاشة.
                 </p>
               </div>
-              <div>
+              <div className="flex flex-wrap items-center gap-2">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -1224,68 +1544,255 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                 />
                 <button
                   type="button"
+                  onClick={handleLoadCurrentLogoIntoStudio}
+                  className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/8 px-3.5 py-2.5 text-xs font-bold text-slate-100 hover:bg-white/15"
+                >
+                  <Eraser className="h-4 w-4 text-violet-300" />
+                  <span>تفريغ خلفية الشعار الحالي</span>
+                </button>
+                <button
+                  type="button"
                   disabled={uploadingLogo}
                   onClick={() => fileInputRef.current?.click()}
                   className={`inline-flex items-center gap-2 rounded-xl ${accent.solidBg} ${accent.solidHover} px-4 py-2.5 text-xs font-extrabold text-white disabled:opacity-60`}
                 >
                   <Upload className="h-4 w-4" />
-                  <span>{uploadingLogo ? 'جارٍ الرفع...' : 'رفع شعار جديد (PNG/JPG/WebP/GIF)'}</span>
+                  <span>رفع صورة جديدة</span>
                 </button>
               </div>
             </div>
 
-            {/* Interactive Live 16:9 Drag-and-Drop Preview */}
-            <div
-              ref={previewBoxRef}
-              onPointerDown={handlePreviewPointerDown}
-              onPointerMove={handlePreviewPointerMove}
-              onPointerUp={handlePreviewPointerUp}
-              onPointerCancel={handlePreviewPointerUp}
-              className="relative aspect-video w-full max-w-2xl cursor-crosshair select-none touch-none overflow-hidden rounded-2xl border border-white/15 bg-gradient-to-br from-[#171929] via-[#0C0E18] to-[#05060B]"
-            >
-              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 text-center text-xs text-slate-500">
-                <Move className="h-5 w-5 opacity-60" />
-                <span>انقر أو اسحب في أي مكان داخل الإطار لتحريك الشعار بحرية</span>
-                <span className="font-mono-num text-[11px] text-slate-400">
-                  X: {config.watermarkX ?? 93}% · Y: {config.watermarkY ?? 8}%
-                </span>
-              </div>
-              {config.watermarkEnabled && (
-                <div
-                  style={{
-                    opacity: config.watermarkOpacity,
-                    ...(config.watermarkPosition === 'custom'
-                      ? {
-                          left: `${Math.max(4, Math.min(96, config.watermarkX ?? 93))}%`,
-                          top: `${Math.max(4, Math.min(96, config.watermarkY ?? 8))}%`,
-                          transform: 'translate(-50%, -50%)',
-                        }
-                      : undefined),
-                  }}
-                  className={`pointer-events-none absolute ${previewPosClass(
-                    config.watermarkPosition
-                  )}`}
-                >
-                  <div
-                    className={`relative flex items-center gap-1.5 rounded-xl bg-black/45 border border-white/15 p-1.5 backdrop-blur-sm wm-anim-${
-                      config.watermarkAnimation || 'shine'
-                    }`}
-                  >
-                    <img
-                      src={config.watermarkUrl || config.logoUrl}
-                      alt={config.siteName}
-                      className={`${previewSizeClass(config.watermarkSize)} rounded-lg object-cover`}
-                    />
-                    {(config.watermarkShowLabel ?? true) && (
-                      <span dir="ltr" className="font-display text-xs font-extrabold text-white pl-1 whitespace-nowrap">
-                        {config.siteBrandTag}
+            {/* Background Removal Studio Panel */}
+            {bgSourceDataUrl && (
+              <div className="rounded-2xl border border-violet-400/35 bg-[#121427] p-4 sm:p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Eraser className="h-4 w-4 text-violet-300" />
+                    <h3 className="text-sm font-extrabold text-white">أداة تفريغ الخلفية الاحترافية</h3>
+                    {bgEnabled && !bgProcessing && (
+                      <span className="rounded-md bg-emerald-500/20 px-2 py-0.5 font-mono-num text-[10px] font-bold text-emerald-300">
+                        تم تفريغ {bgRemovedPct}%
                       </span>
                     )}
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBgSourceDataUrl(null);
+                      setBgResultDataUrl(null);
+                    }}
+                    className="rounded-lg bg-white/8 px-2.5 py-1 text-[11px] font-bold text-slate-300 hover:text-white"
+                  >
+                    إلغاء
+                  </button>
                 </div>
-              )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
+                  <div className="space-y-2">
+                    <div className="text-[11px] text-slate-300 flex items-center gap-1.5">
+                      <Pipette className="h-3.5 w-3.5 text-amber-300" />
+                      <span>انقر على أي نقطة في الصورة الأصلية لاختيار لون الخلفية المراد إزالته</span>
+                    </div>
+                    <div className="relative flex h-44 items-center justify-center overflow-hidden rounded-xl border border-white/12 bg-black/50 p-3">
+                      <img
+                        src={bgSourceDataUrl}
+                        alt="الصورة الأصلية"
+                        crossOrigin="anonymous"
+                        onPointerDown={handlePickBgColorFromPreview}
+                        className="max-h-full max-w-full cursor-crosshair object-contain"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="text-[11px] text-slate-300 flex items-center justify-between">
+                      <span>النتيجة المفرّغة (شفافة PNG)</span>
+                      <span className="inline-flex items-center gap-1.5 font-mono-num text-[10px]">
+                        <span
+                          className="inline-block h-3 w-3 rounded border border-white/30"
+                          style={{ backgroundColor: bgTargetHex || bgDetectedHex }}
+                        />
+                        {bgTargetHex || bgDetectedHex}
+                      </span>
+                    </div>
+                    <div className="relative flex h-44 items-center justify-center overflow-hidden rounded-xl border border-violet-400/30 bg-checkerboard p-3">
+                      {bgResultDataUrl ? (
+                        <img
+                          src={bgResultDataUrl}
+                          alt="النتيجة بعد تفريغ الخلفية"
+                          className="max-h-full max-w-full object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.6)]"
+                        />
+                      ) : (
+                        <span className="text-xs text-slate-400">جارٍ المعالجة...</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                  <label className="space-y-1">
+                    <span className="font-bold text-slate-300">
+                      حساسية إزالة اللون (Tolerance): {bgTolerance}
+                    </span>
+                    <input
+                      type="range"
+                      min={5}
+                      max={140}
+                      step={1}
+                      value={bgTolerance}
+                      onChange={(e) => setBgTolerance(Number.parseInt(e.target.value, 10))}
+                      className="w-full accent-violet-500"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="font-bold text-slate-300">
+                      تنعيم الحواف (Feather): {bgFeather}
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={50}
+                      step={1}
+                      value={bgFeather}
+                      onChange={(e) => setBgFeather(Number.parseInt(e.target.value, 10))}
+                      className="w-full accent-violet-500"
+                    />
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex flex-wrap gap-4">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={bgEnabled}
+                        onChange={(e) => setBgEnabled(e.target.checked)}
+                        className="h-4 w-4 accent-violet-500"
+                      />
+                      <span className="font-bold text-slate-200">تفعيل تفريغ الخلفية</span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={bgContiguous}
+                        onChange={(e) => setBgContiguous(e.target.checked)}
+                        className="h-4 w-4 accent-violet-500"
+                      />
+                      <span className="font-bold text-slate-200">إزالة الأطراف المتصلة فقط (يحمي تفاصيل الشعار الداخلية)</span>
+                    </label>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {bgTargetHex && (
+                      <button
+                        type="button"
+                        onClick={() => setBgTargetHex(null)}
+                        className="rounded-xl border border-white/15 bg-white/8 px-3 py-2 text-xs font-bold text-slate-200"
+                      >
+                        كشف تلقائي
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={uploadingLogo || bgProcessing}
+                      onClick={() => void handleCommitStudioLogo()}
+                      className={`inline-flex items-center gap-2 rounded-xl ${accent.solidBg} ${accent.solidHover} px-4 py-2 text-xs font-extrabold text-white disabled:opacity-60`}
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>{uploadingLogo ? 'جارٍ الرفع...' : 'اعتماد ورفع الشعار'}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Interactive Live 16:9 Drag-and-Drop & Timer Simulation Preview */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-slate-300">
+                  معاينة 16:9 تفاعلية (تطابق تماماً العرض العادي وملء الشاشة)
+                </span>
+                <div className="flex items-center gap-2">
+                  <span className="rounded-md bg-white/8 px-2.5 py-1 text-[10px] font-bold text-slate-300">
+                    {simPhaseLabel}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSimRunning((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold ${
+                      simRunning
+                        ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
+                        : 'border-white/15 bg-white/8 text-slate-200 hover:bg-white/15'
+                    }`}
+                  >
+                    <Play className="h-3 w-3" />
+                    <span>{simRunning ? 'إيقاف المحاكاة' : 'تجربة المؤقت'}</span>
+                  </button>
+                </div>
+              </div>
+              <div
+                ref={previewBoxRef}
+                onPointerDown={handlePreviewPointerDown}
+                onPointerMove={handlePreviewPointerMove}
+                onPointerUp={handlePreviewPointerUp}
+                onPointerCancel={handlePreviewPointerUp}
+                className="relative aspect-video w-full max-w-2xl cursor-crosshair select-none touch-none overflow-hidden rounded-2xl border border-white/15 bg-gradient-to-br from-[#171929] via-[#0C0E18] to-[#05060B]"
+              >
+                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 text-center text-xs text-slate-500">
+                  <Move className="h-5 w-5 opacity-60" />
+                  <span>انقر أو اسحب في أي مكان داخل الإطار لتحريك الشعار بحرية</span>
+                  <span className="font-mono-num text-[11px] text-slate-400">
+                    X: {config.watermarkX ?? 93}% · Y: {config.watermarkY ?? 8}% · التكبير: {(config.watermarkScale ?? 1).toFixed(2)}x
+                  </span>
+                </div>
+                {config.watermarkEnabled && (() => {
+                  const isCustomPos = config.watermarkPosition === 'custom';
+                  const wmScale = Math.max(0.5, Math.min(2.2, config.watermarkScale ?? 1));
+                  const useGlass = config.watermarkGlassBox ?? true;
+                  const wmTrans = config.watermarkTransition || 'fade';
+                  const baseTr = isCustomPos ? 'translate(-50%, -50%) ' : '';
+                  return (
+                    <div
+                      style={{
+                        opacity: simVisible ? config.watermarkOpacity : 0,
+                        transform: `${baseTr}scale(${wmScale})`,
+                        ...(isCustomPos
+                          ? {
+                              left: `${Math.max(4, Math.min(96, config.watermarkX ?? 93))}%`,
+                              top: `${Math.max(4, Math.min(96, config.watermarkY ?? 8))}%`,
+                            }
+                          : undefined),
+                      }}
+                      className={`pointer-events-none absolute wm-transition-base wm-transition-${wmTrans} ${
+                        simVisible ? 'wm-shown' : 'wm-hidden'
+                      } ${previewPosClass(config.watermarkPosition)}`}
+                    >
+                      <div
+                        className={`relative flex items-center gap-1.5 p-1.5 wm-anim-${
+                          config.watermarkAnimation || 'shine'
+                        } ${
+                          useGlass
+                            ? 'rounded-xl bg-black/45 border border-white/15 backdrop-blur-sm shadow-lg shadow-black/50'
+                            : 'rounded-xl bg-transparent drop-shadow-[0_4px_12px_rgba(0,0,0,0.85)]'
+                        }`}
+                      >
+                        <img
+                          src={config.watermarkUrl || config.logoUrl}
+                          alt={config.siteName}
+                          className={`${previewSizeClass(config.watermarkSize)} ${useGlass ? 'rounded-lg' : ''} object-contain`}
+                        />
+                        {(config.watermarkShowLabel ?? true) && (
+                          <span dir="ltr" className="font-display text-xs font-extrabold text-white pl-1 whitespace-nowrap">
+                            {config.siteBrandTag}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
             </div>
 
+            {/* Position, Size, Scale & Opacity */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
               <label className="space-y-1.5 sm:col-span-2">
                 <span className="font-bold text-slate-300">رابط صورة الشعار (يتحدث تلقائياً عند الرفع)</span>
@@ -1319,7 +1826,7 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
               </label>
 
               <label className="space-y-1.5">
-                <span className="font-bold text-slate-300">حجم الشعار</span>
+                <span className="font-bold text-slate-300">حجم الشعار الأساسي</span>
                 <select
                   value={config.watermarkSize}
                   onChange={(e) =>
@@ -1336,6 +1843,43 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                     </option>
                   ))}
                 </select>
+              </label>
+
+              <label className="space-y-1.5">
+                <span className="font-bold text-slate-300">
+                  التكبير الدقيق (Scale): {(config.watermarkScale ?? 1).toFixed(2)}x
+                </span>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={2.2}
+                  step={0.05}
+                  value={config.watermarkScale ?? 1}
+                  onChange={(e) =>
+                    setConfig({ ...config, watermarkScale: Number.parseFloat(e.target.value) })
+                  }
+                  className="w-full accent-violet-500"
+                />
+              </label>
+
+              <label className="space-y-1.5">
+                <span className="font-bold text-slate-300">
+                  درجة الشفافية: {Math.round(config.watermarkOpacity * 100)}%
+                </span>
+                <input
+                  type="range"
+                  min={0.15}
+                  max={1}
+                  step={0.05}
+                  value={config.watermarkOpacity}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      watermarkOpacity: Number.parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full accent-violet-500"
+                />
               </label>
 
               <label className="space-y-1.5">
@@ -1379,34 +1923,137 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                   className="w-full accent-violet-500"
                 />
               </label>
+            </div>
 
-              <label className="space-y-1.5 sm:col-span-2">
-                <span className="font-bold text-slate-300">
-                  درجة الشفافية: {Math.round(config.watermarkOpacity * 100)}%
-                </span>
-                <input
-                  type="range"
-                  min={0.15}
-                  max={1}
-                  step={0.05}
-                  value={config.watermarkOpacity}
+            {/* Watermark Timer & Repeat Schedule */}
+            <div className="rounded-2xl border border-white/10 bg-[#0A0C16] p-4 sm:p-5 space-y-4">
+              <div className="flex items-center gap-2">
+                <Timer className="h-4 w-4 text-emerald-400" />
+                <h3 className="text-sm font-extrabold text-white">مؤقت وجدولة ظهور الشعار</h3>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {DISPLAY_MODE_OPTIONS.map((opt) => {
+                  const active = (config.watermarkDisplayMode || 'always') === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        setConfig({ ...config, watermarkDisplayMode: opt.id })
+                      }
+                      className={`rounded-xl border p-3 text-right transition-all ${
+                        active
+                          ? `${accent.border} ${accent.softBg} text-white`
+                          : 'border-white/10 bg-white/[0.03] text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">{opt.label}</div>
+                      <div className="text-[10px] text-slate-400 mt-0.5">{opt.desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {(config.watermarkDisplayMode || 'always') !== 'always' && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs pt-1">
+                  <label className="space-y-1.5">
+                    <span className="font-bold text-slate-300">تأخير البداية (ثانية)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={300}
+                      value={config.watermarkInitialDelaySec ?? 0}
+                      onChange={(e) =>
+                        setConfig({
+                          ...config,
+                          watermarkInitialDelaySec: Number.parseInt(e.target.value || '0', 10),
+                        })
+                      }
+                      className="w-full rounded-xl border border-white/12 bg-[#080910] px-3 py-2 font-mono-num text-sm text-white"
+                    />
+                  </label>
+
+                  <label className="space-y-1.5">
+                    <span className="font-bold text-slate-300">مدة الظهور (ثانية)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={300}
+                      value={config.watermarkVisibleSec ?? 12}
+                      onChange={(e) =>
+                        setConfig({
+                          ...config,
+                          watermarkVisibleSec: Number.parseInt(e.target.value || '12', 10),
+                        })
+                      }
+                      className="w-full rounded-xl border border-white/12 bg-[#080910] px-3 py-2 font-mono-num text-sm text-white"
+                    />
+                  </label>
+
+                  <label className="space-y-1.5">
+                    <span className="font-bold text-slate-300">مدة الاختفاء (ثانية)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={600}
+                      value={config.watermarkHiddenSec ?? 18}
+                      onChange={(e) =>
+                        setConfig({
+                          ...config,
+                          watermarkHiddenSec: Number.parseInt(e.target.value || '18', 10),
+                        })
+                      }
+                      className="w-full rounded-xl border border-white/12 bg-[#080910] px-3 py-2 font-mono-num text-sm text-white"
+                    />
+                  </label>
+
+                  <label className="space-y-1.5">
+                    <span className="font-bold text-slate-300">عدد المرات (0 = دائم)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={50}
+                      value={config.watermarkRepeatCount ?? 0}
+                      onChange={(e) =>
+                        setConfig({
+                          ...config,
+                          watermarkRepeatCount: Number.parseInt(e.target.value || '0', 10),
+                        })
+                      }
+                      className="w-full rounded-xl border border-white/12 bg-[#080910] px-3 py-2 font-mono-num text-sm text-white"
+                    />
+                  </label>
+                </div>
+              )}
+
+              <label className="block space-y-1.5 text-xs max-w-xs">
+                <span className="font-bold text-slate-300">تأثير الدخول والخروج</span>
+                <select
+                  value={config.watermarkTransition || 'fade'}
                   onChange={(e) =>
                     setConfig({
                       ...config,
-                      watermarkOpacity: Number.parseFloat(e.target.value),
+                      watermarkTransition: e.target.value as WatermarkTransition,
                     })
                   }
-                  className="w-full accent-violet-500"
-                />
+                  className="w-full rounded-xl border border-white/12 bg-[#080910] px-3.5 py-2.5 text-sm text-white"
+                >
+                  {TRANSITION_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
               </label>
             </div>
 
-            {/* 8 Animated Watermark Packs */}
+            {/* 10 Animated Watermark Packs */}
             <div className="space-y-2.5">
               <div className="text-xs font-bold text-slate-300">
-                حزم حركة الشعار المتحركة (تظهر مباشرة في المعاينة أعلاه)
+                حزم الحركة والمؤثرات البصرية (10 حزم متحركة احترافية)
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                 {ANIMATION_PACKS.map((pack) => {
                   const active = (config.watermarkAnimation || 'shine') === pack.id;
                   return (
@@ -1436,7 +2083,17 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                   onChange={(e) => setConfig({ ...config, watermarkEnabled: e.target.checked })}
                   className="h-4 w-4 accent-violet-500"
                 />
-                <span className="font-bold text-slate-200">إظهار شعار الموقع فوق المشغلات</span>
+                <span className="font-bold text-slate-200">إظهار الشعار على جميع المشغلات وملء الشاشة</span>
+              </label>
+
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.watermarkGlassBox ?? true}
+                  onChange={(e) => setConfig({ ...config, watermarkGlassBox: e.target.checked })}
+                  className="h-4 w-4 accent-violet-500"
+                />
+                <span className="font-bold text-slate-200">إظهار إطار زجاجي خلف الشعار (أغلقه للشعارات المفرّغة الشفافة)</span>
               </label>
 
               <label className="inline-flex items-center gap-2 cursor-pointer">
@@ -1460,7 +2117,7 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                 className={`inline-flex items-center gap-2 rounded-xl ${accent.solidBg} ${accent.solidHover} px-5 py-2.5 text-xs font-extrabold text-white`}
               >
                 <Save className="h-4 w-4" />
-                <span>حفظ إعدادات الشعار والحركة</span>
+                <span>حفظ إعدادات الشعار والمؤقت</span>
               </button>
             </div>
           </div>

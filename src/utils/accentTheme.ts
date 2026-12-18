@@ -4,6 +4,7 @@ export interface AccentPalette {
   id: AccentPreset;
   label: string;
   swatch: string;
+  glowRgb: string;
   solidBg: string;
   solidHover: string;
   softBg: string;
@@ -36,6 +37,7 @@ export const ACCENT_PALETTES: Record<AccentPreset, AccentPalette> = {
     id: 'violet',
     label: 'بنفسجي ملكي',
     swatch: '#8b5cf6',
+    glowRgb: '139, 92, 246',
     solidBg: 'bg-violet-600',
     solidHover: 'hover:bg-violet-500',
     softBg: 'bg-violet-600/20',
@@ -48,6 +50,7 @@ export const ACCENT_PALETTES: Record<AccentPreset, AccentPalette> = {
     id: 'emerald',
     label: 'أخضر رياضي',
     swatch: '#10b981',
+    glowRgb: '16, 185, 129',
     solidBg: 'bg-emerald-600',
     solidHover: 'hover:bg-emerald-500',
     softBg: 'bg-emerald-600/20',
@@ -60,6 +63,7 @@ export const ACCENT_PALETTES: Record<AccentPreset, AccentPalette> = {
     id: 'amber',
     label: 'ذهبي سينمائي',
     swatch: '#f59e0b',
+    glowRgb: '245, 158, 11',
     solidBg: 'bg-amber-600',
     solidHover: 'hover:bg-amber-500',
     softBg: 'bg-amber-600/20',
@@ -72,6 +76,7 @@ export const ACCENT_PALETTES: Record<AccentPreset, AccentPalette> = {
     id: 'cyan',
     label: 'سماوي تقني',
     swatch: '#06b6d4',
+    glowRgb: '6, 182, 212',
     solidBg: 'bg-cyan-600',
     solidHover: 'hover:bg-cyan-500',
     softBg: 'bg-cyan-600/20',
@@ -84,6 +89,7 @@ export const ACCENT_PALETTES: Record<AccentPreset, AccentPalette> = {
     id: 'rose',
     label: 'أحمر مباشر',
     swatch: '#e11d48',
+    glowRgb: '225, 29, 72',
     solidBg: 'bg-rose-600',
     solidHover: 'hover:bg-rose-500',
     softBg: 'bg-rose-600/20',

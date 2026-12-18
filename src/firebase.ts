@@ -1,0 +1,344 @@
+import { initializeApp } from 'firebase/app';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDocFromServer,
+  getDocs,
+  getFirestore,
+  onSnapshot,
+  serverTimestamp,
+  setDoc,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import firebaseConfig from '../firebase-applet-config.json';
+import type { BroadcastChannel } from './types/broadcast';
+import type { PublicSiteConfig } from './types/config';
+
+const app = initializeApp(firebaseConfig);
+export const auth = getAuth(app);
+// Critical: always use the explicit named database ID provisioned for this applet
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export const BOOTSTRAP_ADMIN_EMAIL = 'ahmed.aak.1995@gmail.com';
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId: string | undefined;
+    email: string | null | undefined;
+    emailVerified: boolean | undefined;
+    isAnonymous: boolean | undefined;
+    tenantId: string | null | undefined;
+    providerInfo: Array<{
+      providerId: string;
+      displayName: string | null;
+      email: string | null;
+      photoUrl: string | null;
+    }>;
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): FirestoreErrorInfo {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData.map((provider) => ({
+          providerId: provider.providerId,
+          displayName: provider.displayName,
+          email: provider.email,
+          photoUrl: provider.photoURL,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  return errInfo;
+}
+
+export async function testFirestoreConnection(): Promise<boolean> {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration (client offline).');
+      return false;
+    }
+    return true; // Expected if test/connection doc doesn't exist yet or rules block missing doc
+  }
+}
+
+export function isVerifiedAdminUser(user: User | null): boolean {
+  if (!user) return false;
+  return Boolean(
+    user.emailVerified &&
+      user.email &&
+      user.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
+  );
+}
+
+export async function signInWithGoogleAccount(): Promise<User> {
+  const cred = await signInWithPopup(auth, googleProvider);
+  return cred.user;
+}
+
+export async function signOutFirebase(): Promise<void> {
+  await signOut(auth);
+}
+
+export function observeAuth(callback: (user: User | null) => void): Unsubscribe {
+  return onAuthStateChanged(auth, callback);
+}
+
+function sanitizeUrlForFirestore(val: string | undefined): string {
+  if (!val) return '';
+  const trimmed = val.trim();
+  if (trimmed.length > 512) return '';
+  if (trimmed.startsWith('data:')) return '';
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) return trimmed;
+  return '';
+}
+
+function clampNum(v: number | undefined, min: number, max: number, fallback: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
+  return Math.max(min, Math.min(max, v));
+}
+
+/**
+ * Subscribe to the single compact public siteConfig/main document (1 read on load + live sync).
+ */
+export function subscribeSiteConfig(
+  onUpdate: (partial: Partial<PublicSiteConfig>) => void
+): Unsubscribe {
+  const ref = doc(db, 'siteConfig', 'main');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data() as Record<string, unknown>;
+      const clean: Partial<PublicSiteConfig> = {};
+      const assign = <K extends keyof PublicSiteConfig>(key: K, value: unknown) => {
+        if (value !== undefined) {
+          clean[key] = value as PublicSiteConfig[K];
+        }
+      };
+      assign('siteName', data.siteName);
+      assign('siteBrandTag', data.siteBrandTag);
+      assign('siteSubtitle', data.siteSubtitle);
+      assign('copyrightText', data.copyrightText);
+      assign('logoUrl', data.logoUrl);
+      assign('splashEnabled', data.splashEnabled);
+      assign('splashPosterUrl', data.splashPosterUrl);
+      assign('splashDurationMs', data.splashDurationMs);
+      assign('heroTitle', data.heroTitle);
+      assign('heroSubtitle', data.heroSubtitle);
+      assign('siteTemplate', data.siteTemplate);
+      assign('accentPreset', data.accentPreset);
+      assign('motionEnabled', data.motionEnabled);
+      assign('watermarkEnabled', data.watermarkEnabled);
+      assign('watermarkUrl', data.watermarkUrl);
+      assign('watermarkPosition', data.watermarkPosition);
+      assign('watermarkX', data.watermarkX);
+      assign('watermarkY', data.watermarkY);
+      assign('watermarkOpacity', data.watermarkOpacity);
+      assign('watermarkSize', data.watermarkSize);
+      assign('watermarkScale', data.watermarkScale);
+      assign('watermarkAnimation', data.watermarkAnimation);
+      assign('watermarkShowLabel', data.watermarkShowLabel);
+      assign('watermarkGlassBox', data.watermarkGlassBox);
+      assign('watermarkDisplayMode', data.watermarkDisplayMode);
+      assign('watermarkInitialDelaySec', data.watermarkInitialDelaySec);
+      assign('watermarkVisibleSec', data.watermarkVisibleSec);
+      assign('watermarkHiddenSec', data.watermarkHiddenSec);
+      assign('watermarkRepeatCount', data.watermarkRepeatCount);
+      assign('watermarkTransition', data.watermarkTransition);
+      assign('defaultEngine', data.defaultEngine);
+      assign('smartAbrEnabled', data.smartAbrEnabled);
+      assign('maxQualityCap', data.maxQualityCap);
+      assign('autoFailoverEnabled', data.autoFailoverEnabled);
+      assign('lockPlayingStream', data.lockPlayingStream);
+      assign('autoPlayOnSelect', data.autoPlayOnSelect);
+      assign('defaultMuted', data.defaultMuted);
+      assign('fgCode', data.fgCode);
+      assign('autoAcceptTerms', data.autoAcceptTerms);
+      assign('syncIntervalSeconds', data.syncIntervalSeconds);
+      assign('useFirecrawlIfAvailable', data.useFirecrawlIfAvailable);
+      assign('defaultTopicId', data.defaultTopicId);
+      assign('pinnedTopicIds', data.pinnedTopicIds);
+      assign('hiddenTopicIds', data.hiddenTopicIds);
+      assign('hiddenChannelIds', data.hiddenChannelIds);
+      assign('featuredChannelIds', data.featuredChannelIds);
+      onUpdate(clean);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, 'siteConfig/main');
+    }
+  );
+}
+
+/**
+ * Push public site configuration to Firestore (requires verified admin Google sign-in).
+ * Never stores base64 images or auth secrets in Firestore.
+ */
+export async function saveSiteConfigToFirestore(cfg: PublicSiteConfig): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('يجب تسجيل الدخول بحساب Google المسؤول للمزامنة السحابية');
+
+  const payload = {
+    siteName: (cfg.siteName || 'ميمي').slice(0, 40),
+    siteBrandTag: (cfg.siteBrandTag || 'MEMI TV').slice(0, 24),
+    siteSubtitle: (cfg.siteSubtitle || '').slice(0, 220),
+    copyrightText: (cfg.copyrightText || '').slice(0, 140),
+    logoUrl: sanitizeUrlForFirestore(cfg.logoUrl),
+    splashEnabled: Boolean(cfg.splashEnabled),
+    splashPosterUrl: sanitizeUrlForFirestore(cfg.splashPosterUrl),
+    splashDurationMs: Math.round(clampNum(cfg.splashDurationMs, 800, 8000, 2600)),
+    heroTitle: (cfg.heroTitle || '').slice(0, 80),
+    heroSubtitle: (cfg.heroSubtitle || '').slice(0, 240),
+    siteTemplate: cfg.siteTemplate || 'android-tv',
+    accentPreset: cfg.accentPreset || 'violet',
+    motionEnabled: cfg.motionEnabled ?? true,
+    watermarkEnabled: Boolean(cfg.watermarkEnabled),
+    watermarkUrl: sanitizeUrlForFirestore(cfg.watermarkUrl),
+    watermarkPosition: cfg.watermarkPosition || 'top-right',
+    watermarkX: Number(clampNum(cfg.watermarkX, 4, 96, 93).toFixed(1)),
+    watermarkY: Number(clampNum(cfg.watermarkY, 4, 96, 8).toFixed(1)),
+    watermarkOpacity: Number(clampNum(cfg.watermarkOpacity, 0.15, 1, 0.9).toFixed(2)),
+    watermarkSize: cfg.watermarkSize || 'md',
+    watermarkScale: Number(clampNum(cfg.watermarkScale, 0.5, 2.2, 1).toFixed(2)),
+    watermarkAnimation: cfg.watermarkAnimation || 'shine',
+    watermarkShowLabel: cfg.watermarkShowLabel ?? true,
+    watermarkGlassBox: cfg.watermarkGlassBox ?? true,
+    watermarkDisplayMode: cfg.watermarkDisplayMode || 'always',
+    watermarkInitialDelaySec: Math.round(clampNum(cfg.watermarkInitialDelaySec, 0, 300, 0)),
+    watermarkVisibleSec: Math.round(clampNum(cfg.watermarkVisibleSec, 1, 300, 12)),
+    watermarkHiddenSec: Math.round(clampNum(cfg.watermarkHiddenSec, 0, 600, 18)),
+    watermarkRepeatCount: Math.round(clampNum(cfg.watermarkRepeatCount, 0, 50, 0)),
+    watermarkTransition: cfg.watermarkTransition || 'fade',
+    defaultEngine: cfg.defaultEngine || 'auto',
+    smartAbrEnabled: Boolean(cfg.smartAbrEnabled),
+    maxQualityCap: cfg.maxQualityCap || 'auto',
+    autoFailoverEnabled: Boolean(cfg.autoFailoverEnabled),
+    lockPlayingStream: cfg.lockPlayingStream ?? true,
+    autoPlayOnSelect: cfg.autoPlayOnSelect ?? true,
+    defaultMuted: Boolean(cfg.defaultMuted),
+    fgCode: (cfg.fgCode || '232425').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || '232425',
+    autoAcceptTerms: Boolean(cfg.autoAcceptTerms),
+    syncIntervalSeconds: Math.round(clampNum(cfg.syncIntervalSeconds, 20, 600, 45)),
+    useFirecrawlIfAvailable: Boolean(cfg.useFirecrawlIfAvailable),
+    defaultTopicId: (cfg.defaultTopicId || 'bein_sport').slice(0, 80),
+    pinnedTopicIds: (cfg.pinnedTopicIds || []).slice(0, 50),
+    hiddenTopicIds: (cfg.hiddenTopicIds || []).slice(0, 250),
+    hiddenChannelIds: (cfg.hiddenChannelIds || []).slice(0, 500),
+    featuredChannelIds: (cfg.featuredChannelIds || []).slice(0, 40),
+    updatedAt: serverTimestamp(),
+    updatedBy: user.uid,
+  };
+
+  const ref = doc(db, 'siteConfig', 'main');
+  try {
+    await setDoc(ref, payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'siteConfig/main');
+    throw err;
+  }
+}
+
+export async function loadUserFavoritesFromFirestore(uid: string): Promise<BroadcastChannel[]> {
+  try {
+    const colRef = collection(db, 'userFavorites', uid, 'channels');
+    const snap = await getDocs(colRef);
+    return snap.docs.map((d) => {
+      const data = d.data() as {
+        channelId: string;
+        name: string;
+        topicId?: string;
+        type: 'tv' | 'radio';
+        logoUrl?: string;
+      };
+      return {
+        id: data.channelId || d.id,
+        name: data.name || d.id,
+        topicId: data.topicId || 'bein_sport',
+        type: data.type === 'radio' ? 'radio' : 'tv',
+        logoUrl: data.logoUrl || '',
+        rawUrl: '',
+        agent: '',
+        backupRaw: '',
+        sources: [],
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `userFavorites/${uid}/channels`);
+    return [];
+  }
+}
+
+export async function saveUserFavoriteToFirestore(
+  uid: string,
+  channel: BroadcastChannel
+): Promise<void> {
+  const safeId = channel.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+  if (safeId.length < 2) return;
+  const ref = doc(db, 'userFavorites', uid, 'channels', safeId);
+  try {
+    await setDoc(ref, {
+      channelId: safeId,
+      name: (channel.name || safeId).slice(0, 120),
+      topicId: (channel.topicId || 'bein_sport').slice(0, 80),
+      type: channel.type === 'radio' ? 'radio' : 'tv',
+      logoUrl: sanitizeUrlForFirestore(channel.logoUrl),
+      addedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `userFavorites/${uid}/channels/${safeId}`);
+  }
+}
+
+export async function removeUserFavoriteFromFirestore(
+  uid: string,
+  channelId: string
+): Promise<void> {
+  const safeId = channelId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+  if (safeId.length < 2) return;
+  const ref = doc(db, 'userFavorites', uid, 'channels', safeId);
+  try {
+    await deleteDoc(ref);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `userFavorites/${uid}/channels/${safeId}`);
+  }
+}

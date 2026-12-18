@@ -18,7 +18,13 @@ export type WatermarkAnimation =
   | 'glow'
   | 'bounce'
   | 'tv-bug'
-  | 'sweep';
+  | 'sweep'
+  | 'neon-ring'
+  | 'cinematic-fade';
+
+export type WatermarkDisplayMode = 'always' | 'interval' | 'timed';
+
+export type WatermarkTransition = 'fade' | 'slide' | 'zoom' | 'blur';
 
 export type SiteTemplateId =
   | 'android-tv'
@@ -76,8 +82,16 @@ export interface PublicSiteConfig {
   watermarkY: number; // 0-100 % when custom
   watermarkOpacity: number;
   watermarkSize: WatermarkSize;
+  watermarkScale?: number; // 0.5 - 2.2 fine scale multiplier
   watermarkAnimation: WatermarkAnimation;
   watermarkShowLabel: boolean;
+  watermarkGlassBox?: boolean; // false = clean transparent floating logo (ideal after bg removal)
+  watermarkDisplayMode?: WatermarkDisplayMode; // 'always' | 'interval' | 'timed'
+  watermarkInitialDelaySec?: number; // 0 - 300s
+  watermarkVisibleSec?: number; // 1 - 300s
+  watermarkHiddenSec?: number; // 0 - 600s
+  watermarkRepeatCount?: number; // 0 = unlimited, 1 - 50
+  watermarkTransition?: WatermarkTransition; // 'fade' | 'slide' | 'zoom' | 'blur'
 
   // Playback & smart adaptive quality + stream stability lock
   defaultEngine: PlayerEngineId;

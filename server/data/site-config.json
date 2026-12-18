@@ -20,8 +20,16 @@
     "watermarkY": 8,
     "watermarkOpacity": 0.85,
     "watermarkSize": "md",
+    "watermarkScale": 1,
     "watermarkAnimation": "shine",
     "watermarkShowLabel": true,
+    "watermarkGlassBox": true,
+    "watermarkDisplayMode": "always",
+    "watermarkInitialDelaySec": 0,
+    "watermarkVisibleSec": 12,
+    "watermarkHiddenSec": 18,
+    "watermarkRepeatCount": 0,
+    "watermarkTransition": "fade",
     "defaultEngine": "auto",
     "smartAbrEnabled": true,
     "maxQualityCap": "auto",
@@ -57,5 +65,5 @@
     "passwordHash": "a773bd22c17f97282f66d1815c20477fc582d69c31bd6ea9254651fec0888d636830ba666eeefa438eb514467fd1f365000d1cb978755884d17bdd8105af0281",
     "customSet": false
   },
-  "updatedAt": "2026-12-18T19:53:26.328Z"
+  "updatedAt": "2026-12-18T21:09:39.254Z"
 }
