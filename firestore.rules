@@ -48,6 +48,10 @@ service cloud.firestore {
       return val is list && val.size() <= maxItems;
     }
 
+    function isHexColor(val) {
+      return val is string && val.matches('^#[0-9a-fA-F]{6}$');
+    }
+
     function allowedSiteConfigKeys() {
       return [
         'siteName', 'siteBrandTag', 'siteSubtitle', 'copyrightText',
@@ -58,8 +62,17 @@ service cloud.firestore {
         'watermarkShowLabel', 'watermarkGlassBox',
         'watermarkDisplayMode', 'watermarkInitialDelaySec', 'watermarkVisibleSec',
         'watermarkHiddenSec', 'watermarkRepeatCount', 'watermarkTransition',
+        'overlayTextEnabled', 'overlayText', 'overlayTextStyle', 'overlayTextAnimation',
+        'overlayTextPosition', 'overlayTextX', 'overlayTextY', 'overlayTextSize',
+        'overlayTextColor', 'overlayTextBgColor', 'overlayTextBgOpacity', 'overlayTextOpacity',
+        'overlayTextBold', 'overlayTextDirection', 'overlayTextDisplayMode',
+        'overlayTextInitialDelaySec', 'overlayTextVisibleSec', 'overlayTextHiddenSec',
+        'overlayTextRepeatCount', 'overlayTextTransition', 'overlayTextSpeedSec', 'overlayTextCues',
         'defaultEngine', 'smartAbrEnabled', 'maxQualityCap', 'autoFailoverEnabled',
         'lockPlayingStream', 'autoPlayOnSelect', 'defaultMuted',
+        'defaultVideoFit', 'showPlayerTopBar', 'showPlayerEngineBar', 'showPlayerDock',
+        'showPlayerBottomControls', 'allowFullscreen', 'allowPiP', 'allowFitToggle',
+        'allowVolumeControl', 'autoHideControlsSec',
         'fgCode', 'autoAcceptTerms', 'syncIntervalSeconds', 'useFirecrawlIfAvailable',
         'defaultTopicId',
         'pinnedTopicIds', 'hiddenTopicIds', 'hiddenChannelIds', 'featuredChannelIds',
@@ -89,7 +102,7 @@ service cloud.firestore {
         (!('watermarkY' in data) || isBoundedNum(data.watermarkY, 4, 96)) &&
         (!('watermarkOpacity' in data) || isBoundedNum(data.watermarkOpacity, 0.15, 1)) &&
         (!('watermarkSize' in data) || data.watermarkSize in ['sm', 'md', 'lg']) &&
-        (!('watermarkScale' in data) || isBoundedNum(data.watermarkScale, 0.5, 2.2)) &&
+        (!('watermarkScale' in data) || isBoundedNum(data.watermarkScale, 0.35, 3.2)) &&
         (!('watermarkAnimation' in data) || data.watermarkAnimation in ['none', 'pulse', 'float', 'shine', 'glow', 'bounce', 'tv-bug', 'sweep', 'neon-ring', 'cinematic-fade']) &&
         (!('watermarkShowLabel' in data) || data.watermarkShowLabel is bool) &&
         (!('watermarkGlassBox' in data) || data.watermarkGlassBox is bool) &&
@@ -99,6 +112,28 @@ service cloud.firestore {
         (!('watermarkHiddenSec' in data) || isBoundedNum(data.watermarkHiddenSec, 0, 600)) &&
         (!('watermarkRepeatCount' in data) || isBoundedNum(data.watermarkRepeatCount, 0, 50)) &&
         (!('watermarkTransition' in data) || data.watermarkTransition in ['fade', 'slide', 'zoom', 'blur']) &&
+        (!('overlayTextEnabled' in data) || data.overlayTextEnabled is bool) &&
+        (!('overlayText' in data) || isBoundedStr(data.overlayText, 0, 300)) &&
+        (!('overlayTextStyle' in data) || data.overlayTextStyle in ['badge', 'ticker', 'lower-third', 'floating', 'banner']) &&
+        (!('overlayTextAnimation' in data) || data.overlayTextAnimation in ['none', 'marquee', 'marquee-ltr', 'pulse', 'glow', 'bounce', 'shimmer', 'wave']) &&
+        (!('overlayTextPosition' in data) || data.overlayTextPosition in ['top-right', 'top-left', 'bottom-right', 'bottom-left', 'top-bar', 'bottom-bar', 'center', 'custom']) &&
+        (!('overlayTextX' in data) || isBoundedNum(data.overlayTextX, 4, 96)) &&
+        (!('overlayTextY' in data) || isBoundedNum(data.overlayTextY, 4, 96)) &&
+        (!('overlayTextSize' in data) || isBoundedNum(data.overlayTextSize, 10, 44)) &&
+        (!('overlayTextColor' in data) || isHexColor(data.overlayTextColor)) &&
+        (!('overlayTextBgColor' in data) || isHexColor(data.overlayTextBgColor)) &&
+        (!('overlayTextBgOpacity' in data) || isBoundedNum(data.overlayTextBgOpacity, 0, 1)) &&
+        (!('overlayTextOpacity' in data) || isBoundedNum(data.overlayTextOpacity, 0.15, 1)) &&
+        (!('overlayTextBold' in data) || data.overlayTextBold is bool) &&
+        (!('overlayTextDirection' in data) || data.overlayTextDirection in ['rtl', 'ltr']) &&
+        (!('overlayTextDisplayMode' in data) || data.overlayTextDisplayMode in ['always', 'interval', 'timed']) &&
+        (!('overlayTextInitialDelaySec' in data) || isBoundedNum(data.overlayTextInitialDelaySec, 0, 300)) &&
+        (!('overlayTextVisibleSec' in data) || isBoundedNum(data.overlayTextVisibleSec, 1, 300)) &&
+        (!('overlayTextHiddenSec' in data) || isBoundedNum(data.overlayTextHiddenSec, 0, 600)) &&
+        (!('overlayTextRepeatCount' in data) || isBoundedNum(data.overlayTextRepeatCount, 0, 50)) &&
+        (!('overlayTextTransition' in data) || data.overlayTextTransition in ['fade', 'slide', 'zoom', 'blur']) &&
+        (!('overlayTextSpeedSec' in data) || isBoundedNum(data.overlayTextSpeedSec, 6, 60)) &&
+        (!('overlayTextCues' in data) || (data.overlayTextCues is list && data.overlayTextCues.size() <= 8)) &&
         (!('defaultEngine' in data) || data.defaultEngine in ['auto', 'hlsjs', 'shaka', 'clappr', 'html5', 'webplayer', 'embed']) &&
         (!('smartAbrEnabled' in data) || data.smartAbrEnabled is bool) &&
         (!('maxQualityCap' in data) || data.maxQualityCap in ['auto', '2160', '1080', '720', '480']) &&
@@ -106,6 +141,16 @@ service cloud.firestore {
         (!('lockPlayingStream' in data) || data.lockPlayingStream is bool) &&
         (!('autoPlayOnSelect' in data) || data.autoPlayOnSelect is bool) &&
         (!('defaultMuted' in data) || data.defaultMuted is bool) &&
+        (!('defaultVideoFit' in data) || data.defaultVideoFit in ['contain', 'cover', 'fill']) &&
+        (!('showPlayerTopBar' in data) || data.showPlayerTopBar is bool) &&
+        (!('showPlayerEngineBar' in data) || data.showPlayerEngineBar is bool) &&
+        (!('showPlayerDock' in data) || data.showPlayerDock is bool) &&
+        (!('showPlayerBottomControls' in data) || data.showPlayerBottomControls is bool) &&
+        (!('allowFullscreen' in data) || data.allowFullscreen is bool) &&
+        (!('allowPiP' in data) || data.allowPiP is bool) &&
+        (!('allowFitToggle' in data) || data.allowFitToggle is bool) &&
+        (!('allowVolumeControl' in data) || data.allowVolumeControl is bool) &&
+        (!('autoHideControlsSec' in data) || isBoundedNum(data.autoHideControlsSec, 0, 30)) &&
         (!('fgCode' in data) || (data.fgCode is string && data.fgCode.matches('^[a-zA-Z0-9_-]{1,32}$'))) &&
         (!('autoAcceptTerms' in data) || data.autoAcceptTerms is bool) &&
         (!('syncIntervalSeconds' in data) || isBoundedNum(data.syncIntervalSeconds, 20, 600)) &&

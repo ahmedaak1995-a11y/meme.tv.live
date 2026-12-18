@@ -27,7 +27,13 @@ import type {
   PlayerEngineId,
   StreamSource,
 } from '../types/broadcast';
-import type { PublicSiteConfig, WatermarkPosition, WatermarkSize } from '../types/config';
+import type {
+  OverlayTextPosition,
+  PublicSiteConfig,
+  VideoFitMode,
+  WatermarkPosition,
+  WatermarkSize,
+} from '../types/config';
 import { getAccentPalette, getSiteTemplate } from '../utils/accentTheme';
 import {
   ENGINE_LABELS,
@@ -37,7 +43,7 @@ import {
   resolveInitialEngine,
   type ConcretePlayerEngine,
 } from '../utils/playerEngines';
-import { evaluateWatermarkSchedule } from '../utils/watermarkSchedule';
+import { evaluateOverlayCues, evaluateWatermarkSchedule } from '../utils/watermarkSchedule';
 
 interface QualityOption {
   id: number;
@@ -110,6 +116,54 @@ function getWatermarkSizeClass(size: WatermarkSize): string {
     default:
       return 'h-9 w-9 sm:h-11 sm:w-11 md:h-12 md:w-12';
   }
+}
+
+function getWatermarkTransformOrigin(pos: WatermarkPosition): string {
+  switch (pos) {
+    case 'top-left':
+      return 'top left';
+    case 'bottom-right':
+      return 'bottom right';
+    case 'bottom-left':
+      return 'bottom left';
+    case 'center':
+    case 'custom':
+      return 'center center';
+    case 'top-right':
+    default:
+      return 'top right';
+  }
+}
+
+function getOverlayTextPositionClass(pos: OverlayTextPosition): string {
+  switch (pos) {
+    case 'top-right':
+      return 'top-3 right-3 sm:top-4 sm:right-4 max-w-[85%]';
+    case 'top-left':
+      return 'top-3 left-3 sm:top-4 sm:left-4 max-w-[85%]';
+    case 'bottom-right':
+      return 'bottom-14 right-3 sm:bottom-16 sm:right-4 max-w-[85%]';
+    case 'bottom-left':
+      return 'bottom-14 left-3 sm:bottom-16 sm:left-4 max-w-[85%]';
+    case 'top-bar':
+      return 'top-2 inset-x-3 sm:inset-x-4';
+    case 'center':
+      return 'top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 max-w-[88%]';
+    case 'custom':
+      return 'max-w-[90%]';
+    case 'bottom-bar':
+    default:
+      return 'bottom-14 inset-x-3 sm:bottom-16 sm:inset-x-4';
+  }
+}
+
+function hexToRgba(hex: string | undefined, alpha: number): string {
+  const safeHex = hex && /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : '#0b0e18';
+  const r = Number.parseInt(safeHex.slice(1, 3), 16);
+  const g = Number.parseInt(safeHex.slice(3, 5), 16);
+  const b = Number.parseInt(safeHex.slice(5, 7), 16);
+  const a = Math.max(0, Math.min(1, alpha));
+  return `rgba(${r}, ${g}, ${b}, ${a})`;
 }
 
 function downlinkToCapHeight(downlinkMbps: number): number {
@@ -259,7 +313,8 @@ export function VideoStage({
   const [isMuted, setIsMuted] = useState(siteConfig?.defaultMuted ?? false);
   const [volume, setVolume] = useState(0.9);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [videoFitCover, setVideoFitCover] = useState(false);
+  const [videoFit, setVideoFit] = useState<VideoFitMode>(siteConfig?.defaultVideoFit || 'contain');
+  const [controlsVisible, setControlsVisible] = useState(true);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [isFatalError, setIsFatalError] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -267,6 +322,10 @@ export function VideoStage({
   const [logoFailed, setLogoFailed] = useState(false);
   const [watermarkFailed, setWatermarkFailed] = useState(false);
   const [wmScheduledVisible, setWmScheduledVisible] = useState(true);
+  const [overlayTextState, setOverlayTextState] = useState<{ visible: boolean; text: string }>({
+    visible: false,
+    text: '',
+  });
   const [qualities, setQualities] = useState<QualityOption[]>([]);
   const [selectedQuality, setSelectedQuality] = useState<number>(-1);
   const [liveResolutionHeight, setLiveResolutionHeight] = useState<number>(0);
@@ -277,6 +336,58 @@ export function VideoStage({
   const stallCountRef = useRef<number>(0);
   const lastCapChangeRef = useRef<number>(0);
   const appliedDefaultEngineRef = useRef<PlayerEngineId | undefined>(undefined);
+  const hideControlsTimerRef = useRef<number | null>(null);
+
+  const showTopBar = siteConfig?.showPlayerTopBar ?? true;
+  const showEngineBar = siteConfig?.showPlayerEngineBar ?? true;
+  const showDock = siteConfig?.showPlayerDock ?? true;
+  const showBottomControls = siteConfig?.showPlayerBottomControls ?? true;
+  const allowFullscreen = siteConfig?.allowFullscreen ?? true;
+  const allowPiP = siteConfig?.allowPiP ?? true;
+  const allowFitToggle = siteConfig?.allowFitToggle ?? true;
+  const allowVolumeControl = siteConfig?.allowVolumeControl ?? true;
+  const autoHideSec = Math.max(0, Math.min(30, siteConfig?.autoHideControlsSec ?? 5));
+
+  const cycleVideoFit = useCallback(() => {
+    setVideoFit((prev) => (prev === 'contain' ? 'cover' : prev === 'cover' ? 'fill' : 'contain'));
+  }, []);
+
+  const revealControlsTemporarily = useCallback(() => {
+    setControlsVisible(true);
+    if (hideControlsTimerRef.current !== null) {
+      window.clearTimeout(hideControlsTimerRef.current);
+      hideControlsTimerRef.current = null;
+    }
+    if (autoHideSec > 0) {
+      hideControlsTimerRef.current = window.setTimeout(() => {
+        setControlsVisible(false);
+      }, autoHideSec * 1000);
+    }
+  }, [autoHideSec]);
+
+  useEffect(() => {
+    if (autoHideSec === 0) {
+      setControlsVisible(true);
+      if (hideControlsTimerRef.current !== null) {
+        window.clearTimeout(hideControlsTimerRef.current);
+        hideControlsTimerRef.current = null;
+      }
+      return;
+    }
+    revealControlsTemporarily();
+    return () => {
+      if (hideControlsTimerRef.current !== null) {
+        window.clearTimeout(hideControlsTimerRef.current);
+        hideControlsTimerRef.current = null;
+      }
+    };
+  }, [autoHideSec, isFullscreen, channel?.id, revealControlsTemporarily]);
+
+  useEffect(() => {
+    if (siteConfig?.defaultVideoFit) {
+      setVideoFit(siteConfig.defaultVideoFit);
+    }
+  }, [siteConfig?.defaultVideoFit]);
 
   useEffect(() => {
     if (siteConfig?.defaultEngine && appliedDefaultEngineRef.current !== siteConfig.defaultEngine) {
@@ -335,6 +446,73 @@ export function VideoStage({
     siteConfig?.watermarkVisibleSec,
     siteConfig?.watermarkHiddenSec,
     siteConfig?.watermarkRepeatCount,
+  ]);
+
+  // Deterministic Broadcast Text Overlay & Multi-Cue Scheduler (works across ALL engines & fullscreen)
+  useEffect(() => {
+    const enabled = Boolean(siteConfig?.overlayTextEnabled);
+    const primaryText = (siteConfig?.overlayText || '').trim();
+    const validCues = Array.isArray(siteConfig?.overlayTextCues)
+      ? siteConfig.overlayTextCues.filter((c) => c && c.text.trim().length > 0)
+      : [];
+
+    if (!enabled || (!primaryText && validCues.length === 0)) {
+      setOverlayTextState({ visible: false, text: '' });
+      return;
+    }
+
+    const useCues = validCues.length > 0;
+    const primaryParams = {
+      enabled: true,
+      displayMode: siteConfig?.overlayTextDisplayMode || 'always',
+      initialDelaySec: siteConfig?.overlayTextInitialDelaySec ?? 0,
+      visibleSec: siteConfig?.overlayTextVisibleSec ?? 12,
+      hiddenSec: siteConfig?.overlayTextHiddenSec ?? 18,
+      repeatCount: siteConfig?.overlayTextRepeatCount ?? 0,
+    };
+
+    if (!useCues && primaryParams.displayMode === 'always') {
+      setOverlayTextState({ visible: true, text: primaryText });
+      return;
+    }
+
+    const startedAt = Date.now();
+    let timerId: number | null = null;
+    let cancelled = false;
+
+    const tick = () => {
+      if (cancelled) return;
+      const elapsed = Date.now() - startedAt;
+      if (useCues) {
+        const cueState = evaluateOverlayCues(validCues, elapsed);
+        setOverlayTextState({ visible: cueState.visible, text: cueState.text });
+        if (cueState.nextTransitionMs !== null) {
+          timerId = window.setTimeout(tick, Math.max(25, cueState.nextTransitionMs));
+        }
+      } else {
+        const st = evaluateWatermarkSchedule(primaryParams, elapsed);
+        setOverlayTextState({ visible: st.visible, text: primaryText });
+        if (st.nextTransitionMs !== null) {
+          timerId = window.setTimeout(tick, Math.max(25, st.nextTransitionMs));
+        }
+      }
+    };
+
+    tick();
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [
+    channel?.id,
+    siteConfig?.overlayTextEnabled,
+    siteConfig?.overlayText,
+    siteConfig?.overlayTextDisplayMode,
+    siteConfig?.overlayTextInitialDelaySec,
+    siteConfig?.overlayTextVisibleSec,
+    siteConfig?.overlayTextHiddenSec,
+    siteConfig?.overlayTextRepeatCount,
+    siteConfig?.overlayTextCues,
   ]);
 
   useEffect(() => {
@@ -611,11 +789,11 @@ export function VideoStage({
   useEffect(() => {
     if (useClapprEngine && officialFrameRef.current?.contentWindow) {
       officialFrameRef.current.contentWindow.postMessage(
-        { type: 'cmd:fit', fit: videoFitCover ? 'cover' : 'contain' },
+        { type: 'cmd:fit', fit: videoFit },
         window.location.origin
       );
     }
-  }, [videoFitCover, useClapprEngine]);
+  }, [videoFit, useClapprEngine]);
 
   useEffect(() => {
     const handleFsChange = () => {
@@ -645,7 +823,7 @@ export function VideoStage({
       if (msg.type === 'player:ready') {
         setIsBuffering(false);
         officialFrameRef.current?.contentWindow?.postMessage(
-          { type: 'cmd:fit', fit: videoFitCover ? 'cover' : 'contain' },
+          { type: 'cmd:fit', fit: videoFit },
           window.location.origin
         );
         if (effectiveCapHeight > 0) {
@@ -694,7 +872,7 @@ export function VideoStage({
 
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [useClapprEngine, activeStreamKey, reloadNonce, videoFitCover, tryFailoverOrError]);
+  }, [useClapprEngine, activeStreamKey, reloadNonce, videoFit, tryFailoverOrError]);
 
   const officialIframeSrc = useMemo(() => {
     if (!useClapprEngine || !activeSource) return '';
@@ -1206,9 +1384,11 @@ export function VideoStage({
         return;
       }
       if (e.key === 'f' || e.key === 'F') {
+        if (!allowFullscreen) return;
         e.preventDefault();
         toggleFullscreen();
       } else if (e.key === 'm' || e.key === 'M') {
+        if (!allowVolumeControl) return;
         e.preventDefault();
         toggleMute();
       } else if (e.key === 'r' || e.key === 'R') {
@@ -1227,7 +1407,7 @@ export function VideoStage({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [toggleFullscreen, toggleMute, togglePlay, onPrevChannel, onNextChannel]);
+  }, [toggleFullscreen, toggleMute, togglePlay, onPrevChannel, onNextChannel, allowFullscreen, allowVolumeControl]);
 
   const liveBadge = useMemo(() => {
     if (liveResolutionHeight > 0) {
@@ -1237,15 +1417,20 @@ export function VideoStage({
     return '';
   }, [liveResolutionHeight, activeSource?.qualityTag]);
 
+  const showControlsNow = autoHideSec === 0 || controlsVisible || !isPlaying;
+
   return (
     <section
       ref={stageShellRef}
       id="broadcast-stage"
+      onPointerMove={revealControlsTemporarily}
+      onPointerDown={revealControlsTemporarily}
       className={`overflow-hidden ${template.stageBg} border-y sm:border ${template.borderClass} shadow-2xl shadow-black/60 ${
         isFullscreen ? 'flex h-screen w-screen flex-col' : 'sm:rounded-2xl'
       }`}
     >
       {/* Smart TV Top Control Strip: Optional Back to TV Home + Numbered Server Buttons + Channel Tools */}
+      {showTopBar && (
       <div className={`flex flex-col gap-2 ${template.surfaceBg} px-3 py-2 border-b ${template.borderClass} lg:flex-row lg:items-center lg:justify-between`}>
         <div className="flex w-full min-w-0 items-center gap-2 lg:w-auto lg:flex-1">
           {onBackToHome && (
@@ -1377,34 +1562,51 @@ export function VideoStage({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => setVideoFitCover((prev) => !prev)}
-              aria-label={videoFitCover ? 'عرض قياسي' : 'ملء الإطار'}
-              title={videoFitCover ? 'عرض قياسي' : 'ملء الإطار'}
-              className={`flex h-9 w-9 lg:h-10 lg:w-10 items-center justify-center rounded-xl transition-colors ${
-                videoFitCover
-                  ? 'bg-violet-500/25 text-violet-300'
-                  : 'bg-white/6 text-slate-200 hover:bg-white/15 hover:text-white'
-              }`}
-            >
-              <Scaling className="h-4 w-4" />
-            </button>
+            {allowFitToggle && (
+              <button
+                type="button"
+                onClick={cycleVideoFit}
+                aria-label={
+                  videoFit === 'contain'
+                    ? 'عرض قياسي'
+                    : videoFit === 'cover'
+                      ? 'ملء الإطار'
+                      : 'تمدد كامل'
+                }
+                title={
+                  videoFit === 'contain'
+                    ? 'تغيير إلى ملء الإطار'
+                    : videoFit === 'cover'
+                      ? 'تغيير إلى تمدد كامل'
+                      : 'تغيير إلى عرض قياسي'
+                }
+                className={`flex h-9 w-9 lg:h-10 lg:w-10 items-center justify-center rounded-xl transition-colors ${
+                  videoFit !== 'contain'
+                    ? 'bg-violet-500/25 text-violet-300'
+                    : 'bg-white/6 text-slate-200 hover:bg-white/15 hover:text-white'
+                }`}
+              >
+                <Scaling className="h-4 w-4" />
+              </button>
+            )}
 
-            <button
-              type="button"
-              onClick={toggleFullscreen}
-              aria-label={isFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
-              className="flex h-9 w-9 lg:h-10 lg:w-10 items-center justify-center rounded-xl bg-white/6 text-slate-200 hover:bg-white/15 hover:text-white"
-            >
-              {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
-            </button>
+            {allowFullscreen && (
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                aria-label={isFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
+                className="flex h-9 w-9 lg:h-10 lg:w-10 items-center justify-center rounded-xl bg-white/6 text-slate-200 hover:bg-white/15 hover:text-white"
+              >
+                {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
+              </button>
+            )}
           </div>
         </div>
       </div>
+      )}
 
       {/* Player Engine & Highest Quality Bar */}
-      {channel && activeSource && (
+      {showEngineBar && channel && activeSource && (
         <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0D0E1A] px-3 py-2 border-b border-white/6">
           <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto py-0.5 scrollbar-none">
             <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-semibold text-slate-400">
@@ -1520,7 +1722,11 @@ export function VideoStage({
             }
           }}
           className={`relative z-10 h-full w-full cursor-pointer ${
-            videoFitCover ? 'object-cover' : 'object-contain'
+            videoFit === 'cover'
+              ? 'object-cover'
+              : videoFit === 'fill'
+                ? 'object-fill'
+                : 'object-contain'
           } ${
             !channel || isRadioOrAudio || useIframeSurface || isFatalError
               ? 'opacity-0 pointer-events-none'
@@ -1564,10 +1770,10 @@ export function VideoStage({
           />
         )}
 
-        {/* Persistent Site Watermark Logo Overlay (Unified across ALL engines + Fullscreen + Timer + Scale + Glass/Transparent) */}
+        {/* Persistent Site Watermark Logo Overlay (Unified across ALL engines + Fullscreen + Timer + Free Scale 0.35-3.2 + Glass/Transparent) */}
         {(siteConfig?.watermarkEnabled ?? true) && !watermarkFailed && (() => {
           const isCustomPos = siteConfig?.watermarkPosition === 'custom';
-          const wmScale = Math.max(0.5, Math.min(2.2, siteConfig?.watermarkScale ?? 1));
+          const wmScale = Math.max(0.35, Math.min(3.2, siteConfig?.watermarkScale ?? 1));
           const wmOpacity = wmScheduledVisible ? (siteConfig?.watermarkOpacity ?? 0.9) : 0;
           const useGlassBox = siteConfig?.watermarkGlassBox ?? true;
           const wmTransition = siteConfig?.watermarkTransition || 'fade';
@@ -1580,7 +1786,9 @@ export function VideoStage({
               style={{
                 opacity: wmOpacity,
                 transform: `${baseTransform}scale(${wmScale})`,
-                transformOrigin: isCustomPos ? 'center center' : undefined,
+                transformOrigin: getWatermarkTransformOrigin(
+                  siteConfig?.watermarkPosition || 'top-right'
+                ),
                 ...(isCustomPos
                   ? {
                       left: `${Math.max(4, Math.min(96, siteConfig?.watermarkX ?? 93))}%`,
@@ -1618,6 +1826,73 @@ export function VideoStage({
                     {siteConfig?.siteBrandTag || 'MEMI'}
                   </span>
                 )}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Broadcast Player Text Overlay + Multi-Cue Timed Messages (Unified across ALL engines + Fullscreen) */}
+        {siteConfig?.overlayTextEnabled && overlayTextState.text && (() => {
+          const textPos = siteConfig.overlayTextPosition || 'bottom-bar';
+          const textStyle = siteConfig.overlayTextStyle || 'badge';
+          const textAnim = siteConfig.overlayTextAnimation || 'marquee';
+          const textTrans = siteConfig.overlayTextTransition || 'slide';
+          const textDir = siteConfig.overlayTextDirection === 'ltr' ? 'ltr' : 'rtl';
+          const fontSize = Math.max(10, Math.min(44, siteConfig.overlayTextSize ?? 15));
+          const bgOpacity = Math.max(0, Math.min(1, siteConfig.overlayTextBgOpacity ?? 0.72));
+          const fgOpacity = Math.max(0.15, Math.min(1, siteConfig.overlayTextOpacity ?? 0.96));
+          const speedSec = Math.max(6, Math.min(60, siteConfig.overlayTextSpeedSec ?? 18));
+          const isMarquee = textAnim === 'marquee' || textAnim === 'marquee-ltr';
+          const isCustomPos = textPos === 'custom';
+          const boxStyleClass =
+            textStyle === 'ticker'
+              ? 'w-full rounded-lg border-y border-white/15 px-3 py-1.5 backdrop-blur-sm overflow-hidden'
+              : textStyle === 'lower-third'
+                ? `rounded-xl ${textDir === 'rtl' ? 'border-r-4' : 'border-l-4'} ${accent.border} px-4 py-2 backdrop-blur-md shadow-xl shadow-black/50`
+                : textStyle === 'banner'
+                  ? 'w-full rounded-xl border border-white/15 px-4 py-2 backdrop-blur-md text-center shadow-xl shadow-black/50'
+                  : textStyle === 'floating'
+                    ? 'px-3 py-1 drop-shadow-[0_3px_10px_rgba(0,0,0,0.9)]'
+                    : 'rounded-xl border border-white/15 px-3.5 py-1.5 backdrop-blur-sm shadow-lg shadow-black/50 overflow-hidden';
+
+          return (
+            <div
+              data-player-overlay-text="true"
+              data-text-visible={overlayTextState.visible ? 'true' : 'false'}
+              aria-hidden={!overlayTextState.visible}
+              dir={textDir}
+              style={{
+                opacity: overlayTextState.visible ? fgOpacity : 0,
+                ...(isCustomPos
+                  ? {
+                      left: `${Math.max(4, Math.min(96, siteConfig.overlayTextX ?? 50))}%`,
+                      top: `${Math.max(4, Math.min(96, siteConfig.overlayTextY ?? 86))}%`,
+                      transform: 'translate(-50%, -50%)',
+                    }
+                  : undefined),
+              }}
+              className={`pointer-events-none select-none absolute z-40 wm-transition-base wm-transition-${textTrans} ${
+                overlayTextState.visible ? 'wm-shown' : 'wm-hidden'
+              } ${getOverlayTextPositionClass(textPos)}`}
+            >
+              <div
+                style={{
+                  backgroundColor:
+                    textStyle === 'floating' ? 'transparent' : hexToRgba(siteConfig.overlayTextBgColor, bgOpacity),
+                  color: siteConfig.overlayTextColor || '#ffffff',
+                  fontSize: `${fontSize}px`,
+                  fontWeight: siteConfig.overlayTextBold ?? true ? 800 : 500,
+                  ['--marquee-speed' as string]: `${speedSec}s`,
+                }}
+                className={`${boxStyleClass} ${isMarquee ? 'overflow-hidden' : ''}`}
+              >
+                <div
+                  className={`txt-anim-${textAnim} ${
+                    isMarquee ? 'inline-block whitespace-nowrap' : 'leading-snug'
+                  }`}
+                >
+                  {overlayTextState.text}
+                </div>
               </div>
             </div>
           );
@@ -1726,15 +2001,19 @@ export function VideoStage({
           </div>
         )}
 
-        {/* Native Video Bottom Controls */}
-        {channel && !useIframeSurface && !isFatalError && (
-          <div className="absolute inset-x-0 bottom-0 z-30 flex items-center justify-between gap-2 bg-gradient-to-t from-black/95 via-black/60 to-transparent px-3 pb-2.5 pt-8 sm:px-4">
+        {/* Native Video Bottom Controls (with Auto-Hide + Admin Control Flags) */}
+        {showBottomControls && channel && !useIframeSurface && !isFatalError && (
+          <div
+            className={`absolute inset-x-0 bottom-0 z-30 flex items-center justify-between gap-2 bg-gradient-to-t from-black/95 via-black/60 to-transparent px-3 pb-2.5 pt-8 sm:px-4 transition-opacity duration-300 ${
+              showControlsNow ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            }`}
+          >
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={togglePlay}
                 aria-label={isPlaying ? 'إيقاف' : 'تشغيل'}
-                className="flex h-10 w-10 items-center justify-center rounded-xl bg-violet-600 text-white hover:bg-violet-500 transition-colors"
+                className={`flex h-10 w-10 items-center justify-center rounded-xl ${accent.solidBg} text-white ${accent.solidHover} transition-colors`}
               >
                 {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
               </button>
@@ -1744,33 +2023,37 @@ export function VideoStage({
                 <span>مباشر</span>
               </span>
 
-              <button
-                type="button"
-                onClick={toggleMute}
-                aria-label={isMuted ? 'إلغاء الكتم' : 'كتم'}
-                className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20"
-              >
-                {isMuted || volume === 0 ? (
-                  <VolumeX className="h-4 w-4" />
-                ) : (
-                  <Volume2 className="h-4 w-4" />
-                )}
-              </button>
+              {allowVolumeControl && (
+                <>
+                  <button
+                    type="button"
+                    onClick={toggleMute}
+                    aria-label={isMuted ? 'إلغاء الكتم' : 'كتم'}
+                    className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20"
+                  >
+                    {isMuted || volume === 0 ? (
+                      <VolumeX className="h-4 w-4" />
+                    ) : (
+                      <Volume2 className="h-4 w-4" />
+                    )}
+                  </button>
 
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.05}
-                value={isMuted ? 0 : volume}
-                onChange={(e) => {
-                  const v = Number.parseFloat(e.target.value);
-                  setVolume(v);
-                  setIsMuted(v === 0);
-                }}
-                aria-label="الصوت"
-                className="hidden w-20 accent-violet-400 sm:block"
-              />
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={isMuted ? 0 : volume}
+                    onChange={(e) => {
+                      const v = Number.parseFloat(e.target.value);
+                      setVolume(v);
+                      setIsMuted(v === 0);
+                    }}
+                    aria-label="الصوت"
+                    className="hidden w-20 accent-violet-400 sm:block"
+                  />
+                </>
+              )}
             </div>
 
             <div className="flex items-center gap-1.5">
@@ -1795,7 +2078,19 @@ export function VideoStage({
                 </label>
               )}
 
-              {!isRadioOrAudio && document.pictureInPictureEnabled && (
+              {allowFitToggle && (
+                <button
+                  type="button"
+                  onClick={cycleVideoFit}
+                  aria-label="تغيير أبعاد الفيديو"
+                  title={`الوضع الحالي: ${videoFit}`}
+                  className="hidden sm:flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20"
+                >
+                  <Scaling className="h-4 w-4" />
+                </button>
+              )}
+
+              {allowPiP && !isRadioOrAudio && document.pictureInPictureEnabled && (
                 <button
                   type="button"
                   onClick={togglePiP}
@@ -1807,21 +2102,94 @@ export function VideoStage({
                 </button>
               )}
 
+              {allowFullscreen && (
+                <button
+                  type="button"
+                  onClick={toggleFullscreen}
+                  aria-label={isFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
+                  className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20"
+                >
+                  {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Unified Floating Control Strip for Iframe/Embed/Clappr Engines (everywhere & fullscreen) */}
+        {showBottomControls && channel && useIframeSurface && !isFatalError && (
+          <div
+            data-unified-controls="true"
+            className={`absolute bottom-2.5 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 rounded-2xl border border-white/15 bg-black/70 px-2 py-1.5 backdrop-blur-md shadow-xl transition-opacity duration-300 ${
+              showControlsNow ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            }`}
+          >
+            {onPrevChannel && (
+              <button
+                type="button"
+                onClick={onPrevChannel}
+                disabled={!hasPrevChannel}
+                aria-label="القناة السابقة"
+                className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20 disabled:opacity-30"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            )}
+            {useClapprEngine && allowVolumeControl && (
+              <button
+                type="button"
+                onClick={toggleMute}
+                aria-label={isMuted ? 'إلغاء الكتم' : 'كتم'}
+                className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20"
+              >
+                {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+              </button>
+            )}
+            {allowFitToggle && (
+              <button
+                type="button"
+                onClick={cycleVideoFit}
+                aria-label="تغيير أبعاد العرض"
+                className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20"
+              >
+                <Scaling className="h-4 w-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setReloadNonce((n) => n + 1)}
+              aria-label="إعادة تحميل البث"
+              className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+            </button>
+            {allowFullscreen && (
               <button
                 type="button"
                 onClick={toggleFullscreen}
                 aria-label={isFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
-                className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20"
+                className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20"
               >
                 {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
               </button>
-            </div>
+            )}
+            {onNextChannel && (
+              <button
+                type="button"
+                onClick={onNextChannel}
+                disabled={!hasNextChannel}
+                aria-label="القناة التالية"
+                className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20 disabled:opacity-30"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+            )}
           </div>
         )}
       </div>
 
       {/* Smart TV Horizontal Quick Channel Zap Dock */}
-      {dockChannels.length > 0 && onSelectChannel && (
+      {showDock && dockChannels.length > 0 && onSelectChannel && (
         <div className="border-t border-white/8 bg-[#0A0B13] px-3 py-3">
           <div
             ref={dockScrollRef}

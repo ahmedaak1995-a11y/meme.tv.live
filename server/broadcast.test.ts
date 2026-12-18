@@ -21,7 +21,7 @@ import {
   mapExtraServerToStreamSource,
 } from './adminStore';
 import { getAccentPalette, getSiteTemplate, SITE_TEMPLATES } from '../src/utils/accentTheme';
-import { evaluateWatermarkSchedule } from '../src/utils/watermarkSchedule';
+import { evaluateOverlayCues, evaluateWatermarkSchedule } from '../src/utils/watermarkSchedule';
 import {
   detectCornerBackgroundColor,
   removeBackgroundFromPixels,
@@ -433,7 +433,7 @@ test('adminStore.updateConfig clamps new watermark timer, scale, transition, and
   const prev = adminStore.getPublicConfig();
   try {
     const updated = adminStore.updateConfig({
-      watermarkScale: 9.5, // clamps to 2.2
+      watermarkScale: 9.5, // clamps to 3.2
       watermarkGlassBox: false,
       watermarkDisplayMode: 'interval',
       watermarkInitialDelaySec: -10, // clamps to 0
@@ -443,7 +443,7 @@ test('adminStore.updateConfig clamps new watermark timer, scale, transition, and
       watermarkTransition: 'blur',
       watermarkAnimation: 'neon-ring',
     });
-    assert.equal(updated.watermarkScale, 2.2);
+    assert.equal(updated.watermarkScale, 3.2);
     assert.equal(updated.watermarkGlassBox, false);
     assert.equal(updated.watermarkDisplayMode, 'interval');
     assert.equal(updated.watermarkInitialDelaySec, 0);
@@ -463,6 +463,129 @@ test('adminStore.updateConfig clamps new watermark timer, scale, transition, and
       watermarkRepeatCount: prev.watermarkRepeatCount,
       watermarkTransition: prev.watermarkTransition,
       watermarkAnimation: prev.watermarkAnimation,
+    });
+  }
+});
+
+test('evaluateOverlayCues sequences multiple independent timed messages accurately', () => {
+  const cues = [
+    { id: 'c1', text: 'الأولى', startDelaySec: 1, durationSec: 4, gapSec: 10, repeatCount: 1 },
+    { id: 'c2', text: 'الثانية', startDelaySec: 6, durationSec: 5, gapSec: 10, repeatCount: 1 },
+  ];
+  assert.equal(evaluateOverlayCues([], 1000).visible, false);
+  const t0 = evaluateOverlayCues(cues, 200);
+  assert.equal(t0.visible, false);
+  assert.equal(t0.nextTransitionMs, 800);
+
+  const t1 = evaluateOverlayCues(cues, 2000);
+  assert.equal(t1.visible, true);
+  assert.equal(t1.text, 'الأولى');
+  assert.equal(t1.activeCueId, 'c1');
+
+  const tGap = evaluateOverlayCues(cues, 5500);
+  assert.equal(tGap.visible, false);
+
+  const t2 = evaluateOverlayCues(cues, 7000);
+  assert.equal(t2.visible, true);
+  assert.equal(t2.text, 'الثانية');
+  assert.equal(t2.activeCueId, 'c2');
+
+  const tDone = evaluateOverlayCues(cues, 20000);
+  assert.equal(tDone.visible, false);
+  assert.equal(tDone.nextTransitionMs, null);
+});
+
+test('adminStore.updateConfig validates overlayText, multi-cue list caps, hex colors, and full player controls', () => {
+  const prev = adminStore.getPublicConfig();
+  try {
+    const manyCues = Array.from({ length: 12 }, (_, i) => ({
+      id: `cue_${i}`,
+      text: `msg ${i}`,
+      startDelaySec: -5,
+      durationSec: 0,
+      gapSec: 9999,
+      repeatCount: 80,
+    }));
+    const updated = adminStore.updateConfig({
+      watermarkScale: 0.1, // clamps to 0.35
+      overlayTextEnabled: true,
+      overlayText: 'مرحباً بكم في ميمي',
+      overlayTextStyle: 'lower-third',
+      overlayTextAnimation: 'wave',
+      overlayTextPosition: 'custom',
+      overlayTextX: 200,
+      overlayTextY: -3,
+      overlayTextSize: 99,
+      overlayTextColor: 'invalid-color',
+      overlayTextBgColor: '#112233',
+      overlayTextBgOpacity: 2,
+      overlayTextOpacity: 0,
+      overlayTextSpeedSec: 2,
+      overlayTextCues: manyCues,
+      defaultVideoFit: 'fill',
+      showPlayerTopBar: false,
+      showPlayerEngineBar: true,
+      showPlayerDock: false,
+      showPlayerBottomControls: true,
+      allowFullscreen: false,
+      allowPiP: false,
+      allowFitToggle: false,
+      allowVolumeControl: false,
+      autoHideControlsSec: 99,
+    });
+    assert.equal(updated.watermarkScale, 0.35);
+    assert.equal(updated.overlayTextEnabled, true);
+    assert.equal(updated.overlayTextStyle, 'lower-third');
+    assert.equal(updated.overlayTextAnimation, 'wave');
+    assert.equal(updated.overlayTextPosition, 'custom');
+    assert.equal(updated.overlayTextX, 96);
+    assert.equal(updated.overlayTextY, 4);
+    assert.equal(updated.overlayTextSize, 44);
+    assert.equal(updated.overlayTextColor, '#ffffff');
+    assert.equal(updated.overlayTextBgColor, '#112233');
+    assert.equal(updated.overlayTextBgOpacity, 1);
+    assert.equal(updated.overlayTextOpacity, 0.15);
+    assert.equal(updated.overlayTextSpeedSec, 6);
+    assert.equal(updated.overlayTextCues?.length, 8);
+    assert.equal(updated.overlayTextCues?.[0].startDelaySec, 0);
+    assert.equal(updated.overlayTextCues?.[0].durationSec, 1);
+    assert.equal(updated.overlayTextCues?.[0].gapSec, 1800);
+    assert.equal(updated.overlayTextCues?.[0].repeatCount, 50);
+    assert.equal(updated.defaultVideoFit, 'fill');
+    assert.equal(updated.showPlayerTopBar, false);
+    assert.equal(updated.showPlayerDock, false);
+    assert.equal(updated.allowFullscreen, false);
+    assert.equal(updated.allowPiP, false);
+    assert.equal(updated.allowFitToggle, false);
+    assert.equal(updated.allowVolumeControl, false);
+    assert.equal(updated.autoHideControlsSec, 30);
+  } finally {
+    adminStore.updateConfig({
+      watermarkScale: prev.watermarkScale,
+      overlayTextEnabled: prev.overlayTextEnabled,
+      overlayText: prev.overlayText,
+      overlayTextStyle: prev.overlayTextStyle,
+      overlayTextAnimation: prev.overlayTextAnimation,
+      overlayTextPosition: prev.overlayTextPosition,
+      overlayTextX: prev.overlayTextX,
+      overlayTextY: prev.overlayTextY,
+      overlayTextSize: prev.overlayTextSize,
+      overlayTextColor: prev.overlayTextColor,
+      overlayTextBgColor: prev.overlayTextBgColor,
+      overlayTextBgOpacity: prev.overlayTextBgOpacity,
+      overlayTextOpacity: prev.overlayTextOpacity,
+      overlayTextSpeedSec: prev.overlayTextSpeedSec,
+      overlayTextCues: prev.overlayTextCues,
+      defaultVideoFit: prev.defaultVideoFit,
+      showPlayerTopBar: prev.showPlayerTopBar,
+      showPlayerEngineBar: prev.showPlayerEngineBar,
+      showPlayerDock: prev.showPlayerDock,
+      showPlayerBottomControls: prev.showPlayerBottomControls,
+      allowFullscreen: prev.allowFullscreen,
+      allowPiP: prev.allowPiP,
+      allowFitToggle: prev.allowFitToggle,
+      allowVolumeControl: prev.allowVolumeControl,
+      autoHideControlsSec: prev.autoHideControlsSec,
     });
   }
 });

@@ -29,6 +29,7 @@ import {
   Timer,
   Trash2,
   Tv,
+  Type,
   Upload,
   Wifi,
 } from 'lucide-react';
@@ -40,9 +41,14 @@ import type {
   CrawlerSnapshot,
   CustomChannelEntry,
   ExtraServerEntry,
+  OverlayTextAnimation,
+  OverlayTextCue,
+  OverlayTextPosition,
+  OverlayTextStyle,
   PublicSiteConfig,
   QualityCapOption,
   SiteTemplateId,
+  VideoFitMode,
   WatermarkAnimation,
   WatermarkDisplayMode,
   WatermarkPosition,
@@ -62,7 +68,7 @@ import {
   processImageRemoveBackground,
   type RgbColor,
 } from '../utils/bgRemover';
-import { evaluateWatermarkSchedule } from '../utils/watermarkSchedule';
+import { evaluateOverlayCues, evaluateWatermarkSchedule } from '../utils/watermarkSchedule';
 
 interface AdminPanelProps {
   onExit: () => void;
@@ -81,7 +87,7 @@ type AdminTab =
 const TAB_ITEMS: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
   { id: 'overview', label: 'الزحف والمصدر', icon: <Activity className="h-4 w-4" /> },
   { id: 'branding', label: 'الهوية والمظهر', icon: <Palette className="h-4 w-4" /> },
-  { id: 'watermark', label: 'شعار المشغل', icon: <ImageIcon className="h-4 w-4" /> },
+  { id: 'watermark', label: 'الشعار والنص', icon: <ImageIcon className="h-4 w-4" /> },
   { id: 'player', label: 'المشغل والجودة', icon: <Wifi className="h-4 w-4" /> },
   { id: 'curation', label: 'الباقات والقنوات', icon: <Layers className="h-4 w-4" /> },
   { id: 'custom', label: 'قنوات وسيرفرات', icon: <Server className="h-4 w-4" /> },
@@ -112,6 +118,89 @@ const SIZE_OPTIONS: Array<{ id: WatermarkSize; label: string }> = [
   { id: 'md', label: 'متوسط' },
   { id: 'lg', label: 'كبير' },
 ];
+
+const OVERLAY_STYLE_OPTIONS: Array<{ id: OverlayTextStyle; label: string }> = [
+  { id: 'badge', label: 'بطاقة عائمة' },
+  { id: 'ticker', label: 'شريط إخباري متحرك' },
+  { id: 'lower-third', label: 'شريط بث احترافي (Lower-Third)' },
+  { id: 'banner', label: 'لافتة كاملة' },
+  { id: 'floating', label: 'نص شفاف بدون خلفية' },
+];
+
+const OVERLAY_ANIM_OPTIONS: Array<{ id: OverlayTextAnimation; label: string }> = [
+  { id: 'marquee', label: 'تمرير من اليمين لليسار' },
+  { id: 'marquee-ltr', label: 'تمرير من اليسار لليمين' },
+  { id: 'none', label: 'ثابت' },
+  { id: 'pulse', label: 'نبض ناعم' },
+  { id: 'glow', label: 'توهج سينمائي' },
+  { id: 'bounce', label: 'ارتداد لطيف' },
+  { id: 'shimmer', label: 'بريق عابر' },
+  { id: 'wave', label: 'موجة خفيفة' },
+];
+
+const OVERLAY_POS_OPTIONS: Array<{ id: OverlayTextPosition; label: string }> = [
+  { id: 'bottom-bar', label: 'شريط سفلي كامل' },
+  { id: 'top-bar', label: 'شريط علوي كامل' },
+  { id: 'top-right', label: 'أعلى اليمين' },
+  { id: 'top-left', label: 'أعلى اليسار' },
+  { id: 'bottom-right', label: 'أسفل اليمين' },
+  { id: 'bottom-left', label: 'أسفل اليسار' },
+  { id: 'center', label: 'المنتصف' },
+  { id: 'custom', label: 'موضع حر (اسحب أو X/Y)' },
+];
+
+const VIDEO_FIT_OPTIONS: Array<{ id: VideoFitMode; label: string }> = [
+  { id: 'contain', label: 'قياسي (بدون قص)' },
+  { id: 'cover', label: 'ملء الإطار (Crop)' },
+  { id: 'fill', label: 'تمدد كامل (Stretch)' },
+];
+
+function hexToRgbaPreview(hex: string | undefined, alpha: number): string {
+  const safeHex = hex && /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : '#0b0e18';
+  const r = Number.parseInt(safeHex.slice(1, 3), 16);
+  const g = Number.parseInt(safeHex.slice(3, 5), 16);
+  const b = Number.parseInt(safeHex.slice(5, 7), 16);
+  return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha))})`;
+}
+
+function previewTextPosClass(pos: OverlayTextPosition): string {
+  switch (pos) {
+    case 'top-right':
+      return 'top-2.5 right-2.5 max-w-[85%]';
+    case 'top-left':
+      return 'top-2.5 left-2.5 max-w-[85%]';
+    case 'bottom-right':
+      return 'bottom-2.5 right-2.5 max-w-[85%]';
+    case 'bottom-left':
+      return 'bottom-2.5 left-2.5 max-w-[85%]';
+    case 'top-bar':
+      return 'top-2 inset-x-2.5';
+    case 'center':
+      return 'top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 max-w-[88%]';
+    case 'custom':
+      return 'max-w-[90%]';
+    case 'bottom-bar':
+    default:
+      return 'bottom-2.5 inset-x-2.5';
+  }
+}
+
+function previewWmTransformOrigin(pos: WatermarkPosition): string {
+  switch (pos) {
+    case 'top-left':
+      return 'top left';
+    case 'bottom-right':
+      return 'bottom right';
+    case 'bottom-left':
+      return 'bottom left';
+    case 'center':
+    case 'custom':
+      return 'center center';
+    case 'top-right':
+    default:
+      return 'top right';
+  }
+}
 
 const ANIMATION_PACKS: Array<{ id: WatermarkAnimation; label: string; desc: string }> = [
   { id: 'none', label: 'ثابت', desc: 'بدون حركة' },
@@ -252,6 +341,10 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
   const [simRunning, setSimRunning] = useState(false);
   const [simVisible, setSimVisible] = useState(true);
   const [simPhaseLabel, setSimPhaseLabel] = useState<string>('معاينة مباشرة');
+  const [simTextVisible, setSimTextVisible] = useState(true);
+  const [simTextContent, setSimTextContent] = useState<string>('');
+  const [previewDragTarget, setPreviewDragTarget] = useState<'logo' | 'text'>('logo');
+  const resizingWmRef = useRef<{ startX: number; startY: number; startScale: number } | null>(null);
 
   const showToast = useCallback((kind: 'ok' | 'err', text: string) => {
     setNotice({ kind, text });
@@ -376,14 +469,20 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
     };
   }, [bgSourceDataUrl, bgEnabled, bgTolerance, bgFeather, bgContiguous, bgTargetHex, showToast]);
 
-  // Live watermark timer simulation inside preview box
+  // Live watermark + overlay text timer simulation inside preview box
   useEffect(() => {
+    const primaryText = (config?.overlayText || '').trim();
+    const validCues = Array.isArray(config?.overlayTextCues)
+      ? config.overlayTextCues.filter((c) => c && c.text.trim().length > 0)
+      : [];
     if (!simRunning || !config) {
       setSimVisible(true);
       setSimPhaseLabel('معاينة مباشرة');
+      setSimTextVisible(true);
+      setSimTextContent(validCues[0]?.text || primaryText);
       return;
     }
-    const params = {
+    const wmParams = {
       enabled: config.watermarkEnabled,
       displayMode: config.watermarkDisplayMode || 'always',
       initialDelaySec: config.watermarkInitialDelaySec ?? 0,
@@ -391,22 +490,51 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       hiddenSec: config.watermarkHiddenSec ?? 18,
       repeatCount: config.watermarkRepeatCount ?? 0,
     };
+    const txtParams = {
+      enabled: Boolean(config.overlayTextEnabled),
+      displayMode: config.overlayTextDisplayMode || 'always',
+      initialDelaySec: config.overlayTextInitialDelaySec ?? 0,
+      visibleSec: config.overlayTextVisibleSec ?? 12,
+      hiddenSec: config.overlayTextHiddenSec ?? 18,
+      repeatCount: config.overlayTextRepeatCount ?? 0,
+    };
     const startedAt = Date.now();
     let timerId: number | null = null;
     let cancelled = false;
 
     const tick = () => {
       if (cancelled) return;
-      const state = evaluateWatermarkSchedule(params, Date.now() - startedAt);
-      setSimVisible(state.visible);
-      if (state.phase === 'delay') setSimPhaseLabel('انتظار الظهور الأول');
-      else if (state.phase === 'showing') setSimPhaseLabel(`ظاهر · دورة ${state.cycleIndex}`);
-      else if (state.phase === 'hidden') setSimPhaseLabel(`مخفي مؤقتاً · بعد دورة ${state.cycleIndex}`);
-      else if (state.phase === 'done') setSimPhaseLabel('انتهت الدورات المحددة');
+      const elapsed = Date.now() - startedAt;
+      const wmState = evaluateWatermarkSchedule(wmParams, elapsed);
+      setSimVisible(wmState.visible);
+      if (wmState.phase === 'delay') setSimPhaseLabel('انتظار الظهور الأول');
+      else if (wmState.phase === 'showing') setSimPhaseLabel(`ظاهر · دورة ${wmState.cycleIndex}`);
+      else if (wmState.phase === 'hidden') setSimPhaseLabel(`مخفي مؤقتاً · بعد دورة ${wmState.cycleIndex}`);
+      else if (wmState.phase === 'done') setSimPhaseLabel('انتهت الدورات المحددة');
       else setSimPhaseLabel('ظاهر دائماً');
 
-      if (state.nextTransitionMs !== null) {
-        timerId = window.setTimeout(tick, Math.max(25, state.nextTransitionMs));
+      let txtNext: number | null = null;
+      if (config.overlayTextEnabled) {
+        if (validCues.length > 0) {
+          const cs = evaluateOverlayCues(validCues, elapsed);
+          setSimTextVisible(cs.visible);
+          setSimTextContent(cs.text || validCues[0].text);
+          txtNext = cs.nextTransitionMs;
+        } else {
+          const ts = evaluateWatermarkSchedule(txtParams, elapsed);
+          setSimTextVisible(ts.visible);
+          setSimTextContent(primaryText);
+          txtNext = ts.nextTransitionMs;
+        }
+      }
+
+      const nextMs =
+        wmState.nextTransitionMs !== null && txtNext !== null
+          ? Math.min(wmState.nextTransitionMs, txtNext)
+          : wmState.nextTransitionMs ?? txtNext;
+
+      if (nextMs !== null) {
+        timerId = window.setTimeout(tick, Math.max(25, nextMs));
       } else {
         setSimRunning(false);
       }
@@ -425,6 +553,14 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
     config?.watermarkVisibleSec,
     config?.watermarkHiddenSec,
     config?.watermarkRepeatCount,
+    config?.overlayTextEnabled,
+    config?.overlayText,
+    config?.overlayTextDisplayMode,
+    config?.overlayTextInitialDelaySec,
+    config?.overlayTextVisibleSec,
+    config?.overlayTextHiddenSec,
+    config?.overlayTextRepeatCount,
+    config?.overlayTextCues,
   ]);
 
   const handleLogin = async (e: FormEvent) => {
@@ -511,6 +647,28 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
         watermarkHiddenSec: config.watermarkHiddenSec ?? 18,
         watermarkRepeatCount: config.watermarkRepeatCount ?? 0,
         watermarkTransition: config.watermarkTransition || 'fade',
+        overlayTextEnabled: Boolean(config.overlayTextEnabled),
+        overlayText: config.overlayText || '',
+        overlayTextStyle: config.overlayTextStyle || 'badge',
+        overlayTextAnimation: config.overlayTextAnimation || 'marquee',
+        overlayTextPosition: config.overlayTextPosition || 'bottom-bar',
+        overlayTextX: config.overlayTextX ?? 50,
+        overlayTextY: config.overlayTextY ?? 86,
+        overlayTextSize: config.overlayTextSize ?? 15,
+        overlayTextColor: config.overlayTextColor || '#ffffff',
+        overlayTextBgColor: config.overlayTextBgColor || '#0b0e18',
+        overlayTextBgOpacity: config.overlayTextBgOpacity ?? 0.72,
+        overlayTextOpacity: config.overlayTextOpacity ?? 0.96,
+        overlayTextBold: config.overlayTextBold ?? true,
+        overlayTextDirection: config.overlayTextDirection || 'rtl',
+        overlayTextDisplayMode: config.overlayTextDisplayMode || 'always',
+        overlayTextInitialDelaySec: config.overlayTextInitialDelaySec ?? 0,
+        overlayTextVisibleSec: config.overlayTextVisibleSec ?? 12,
+        overlayTextHiddenSec: config.overlayTextHiddenSec ?? 18,
+        overlayTextRepeatCount: config.overlayTextRepeatCount ?? 0,
+        overlayTextTransition: config.overlayTextTransition || 'slide',
+        overlayTextSpeedSec: config.overlayTextSpeedSec ?? 18,
+        overlayTextCues: config.overlayTextCues || [],
         defaultEngine: config.defaultEngine,
         smartAbrEnabled: config.smartAbrEnabled,
         maxQualityCap: config.maxQualityCap,
@@ -518,6 +676,16 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
         lockPlayingStream: config.lockPlayingStream,
         autoPlayOnSelect: config.autoPlayOnSelect,
         defaultMuted: config.defaultMuted,
+        defaultVideoFit: config.defaultVideoFit || 'contain',
+        showPlayerTopBar: config.showPlayerTopBar ?? true,
+        showPlayerEngineBar: config.showPlayerEngineBar ?? true,
+        showPlayerDock: config.showPlayerDock ?? true,
+        showPlayerBottomControls: config.showPlayerBottomControls ?? true,
+        allowFullscreen: config.allowFullscreen ?? true,
+        allowPiP: config.allowPiP ?? true,
+        allowFitToggle: config.allowFitToggle ?? true,
+        allowVolumeControl: config.allowVolumeControl ?? true,
+        autoHideControlsSec: config.autoHideControlsSec ?? 5,
         fgCode: config.fgCode,
         autoAcceptTerms: config.autoAcceptTerms,
         syncIntervalSeconds: config.syncIntervalSeconds,
@@ -873,32 +1041,118 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
     loader.src = src;
   };
 
-  const updateWmFromPointer = (clientX: number, clientY: number) => {
+  const updatePreviewTargetFromPointer = (clientX: number, clientY: number) => {
     if (!previewBoxRef.current || !config) return;
     const rect = previewBoxRef.current.getBoundingClientRect();
     const xPct = Math.max(4, Math.min(96, ((clientX - rect.left) / Math.max(1, rect.width)) * 100));
     const yPct = Math.max(4, Math.min(96, ((clientY - rect.top) / Math.max(1, rect.height)) * 100));
-    setConfig({
-      ...config,
-      watermarkPosition: 'custom',
-      watermarkX: Number(xPct.toFixed(1)),
-      watermarkY: Number(yPct.toFixed(1)),
-    });
+    if (previewDragTarget === 'text') {
+      setConfig({
+        ...config,
+        overlayTextPosition: 'custom',
+        overlayTextX: Number(xPct.toFixed(1)),
+        overlayTextY: Number(yPct.toFixed(1)),
+      });
+    } else {
+      setConfig({
+        ...config,
+        watermarkPosition: 'custom',
+        watermarkX: Number(xPct.toFixed(1)),
+        watermarkY: Number(yPct.toFixed(1)),
+      });
+    }
+  };
+
+  const handleLogoResizePointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (!config) return;
+    resizingWmRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      startScale: config.watermarkScale ?? 1,
+    };
+    previewBoxRef.current?.setPointerCapture(e.pointerId);
   };
 
   const handlePreviewPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement | null)?.closest('[data-wm-resize="true"]')) return;
     draggingWmRef.current = true;
     e.currentTarget.setPointerCapture(e.pointerId);
-    updateWmFromPointer(e.clientX, e.clientY);
+    updatePreviewTargetFromPointer(e.clientX, e.clientY);
   };
 
   const handlePreviewPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (resizingWmRef.current) {
+      const dx = e.clientX - resizingWmRef.current.startX;
+      const dy = e.clientY - resizingWmRef.current.startY;
+      const startScale = resizingWmRef.current.startScale;
+      const delta = (dx - dy * 0.5) / 110;
+      const nextScale = Math.max(0.35, Math.min(3.2, Number((startScale + delta).toFixed(2))));
+      setConfig((prev) => (prev ? { ...prev, watermarkScale: nextScale } : prev));
+      return;
+    }
     if (!draggingWmRef.current) return;
-    updateWmFromPointer(e.clientX, e.clientY);
+    updatePreviewTargetFromPointer(e.clientX, e.clientY);
   };
 
   const handlePreviewPointerUp = () => {
     draggingWmRef.current = false;
+    resizingWmRef.current = null;
+  };
+
+  const handlePreviewWheelZoom = (deltaY: number) => {
+    const step = deltaY < 0 ? 0.08 : -0.08;
+    setConfig((prev) =>
+      prev
+        ? {
+            ...prev,
+            watermarkScale: Math.max(
+              0.35,
+              Math.min(3.2, Number(((prev.watermarkScale ?? 1) + step).toFixed(2)))
+            ),
+          }
+        : prev
+    );
+  };
+
+  const addOverlayCue = () => {
+    if (!config) return;
+    const existing = config.overlayTextCues || [];
+    if (existing.length >= 8) {
+      showToast('err', 'الحد الأقصى 8 رسائل مجدولة');
+      return;
+    }
+    const nextCue: OverlayTextCue = {
+      id: `cue_${Date.now().toString(36)}`,
+      text: config.overlayText || 'رسالة مجدولة جديدة · ميمي',
+      startDelaySec: existing.length * 12,
+      durationSec: 10,
+      gapSec: 18,
+      repeatCount: 0,
+    };
+    setConfig({
+      ...config,
+      overlayTextEnabled: true,
+      overlayTextCues: [...existing, nextCue],
+    });
+  };
+
+  const updateOverlayCue = (id: string, patch: Partial<OverlayTextCue>) => {
+    if (!config) return;
+    setConfig({
+      ...config,
+      overlayTextCues: (config.overlayTextCues || []).map((c) =>
+        c.id === id ? { ...c, ...patch } : c
+      ),
+    });
+  };
+
+  const removeOverlayCue = (id: string) => {
+    if (!config) return;
+    setConfig({
+      ...config,
+      overlayTextCues: (config.overlayTextCues || []).filter((c) => c.id !== id),
+    });
   };
 
   const filteredCurationTopics = useMemo(() => {
@@ -1705,13 +1959,37 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
               </div>
             )}
 
-            {/* Interactive Live 16:9 Drag-and-Drop & Timer Simulation Preview */}
+            {/* Interactive Live 16:9 Drag-and-Drop, Corner-Resize & Timer Simulation Preview */}
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-bold text-slate-300">
-                  معاينة 16:9 تفاعلية (تطابق تماماً العرض العادي وملء الشاشة)
+                  معاينة 16:9 تفاعلية (سحب الشعار / النص + تكبير حر من الزاوية أو بعجلة الفأرة)
                 </span>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="inline-flex rounded-lg border border-white/15 bg-black/30 p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewDragTarget('logo')}
+                      className={`rounded-md px-2.5 py-1 font-bold transition-colors ${
+                        previewDragTarget === 'logo'
+                          ? `${accent.solidBg} text-white`
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      تحريك الشعار
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewDragTarget('text')}
+                      className={`rounded-md px-2.5 py-1 font-bold transition-colors ${
+                        previewDragTarget === 'text'
+                          ? `${accent.solidBg} text-white`
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      تحريك النص
+                    </button>
+                  </div>
                   <span className="rounded-md bg-white/8 px-2.5 py-1 text-[10px] font-bold text-slate-300">
                     {simPhaseLabel}
                   </span>
@@ -1735,18 +2013,28 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                 onPointerMove={handlePreviewPointerMove}
                 onPointerUp={handlePreviewPointerUp}
                 onPointerCancel={handlePreviewPointerUp}
+                onWheel={(e) => {
+                  e.preventDefault();
+                  handlePreviewWheelZoom(e.deltaY);
+                }}
                 className="relative aspect-video w-full max-w-2xl cursor-crosshair select-none touch-none overflow-hidden rounded-2xl border border-white/15 bg-gradient-to-br from-[#171929] via-[#0C0E18] to-[#05060B]"
               >
                 <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 text-center text-xs text-slate-500">
                   <Move className="h-5 w-5 opacity-60" />
-                  <span>انقر أو اسحب في أي مكان داخل الإطار لتحريك الشعار بحرية</span>
+                  <span>
+                    {previewDragTarget === 'text'
+                      ? 'اسحب داخل الإطار لتحديد موضع النص الحر'
+                      : 'اسحب لتحريك الشعار · اسحب المقبض الدائري بزاوية الشعار للتكبير والتصغير'}
+                  </span>
                   <span className="font-mono-num text-[11px] text-slate-400">
-                    X: {config.watermarkX ?? 93}% · Y: {config.watermarkY ?? 8}% · التكبير: {(config.watermarkScale ?? 1).toFixed(2)}x
+                    {previewDragTarget === 'text'
+                      ? `Text X: ${config.overlayTextX ?? 50}% · Y: ${config.overlayTextY ?? 86}%`
+                      : `X: ${config.watermarkX ?? 93}% · Y: ${config.watermarkY ?? 8}% · Scale: ${(config.watermarkScale ?? 1).toFixed(2)}x`}
                   </span>
                 </div>
                 {config.watermarkEnabled && (() => {
                   const isCustomPos = config.watermarkPosition === 'custom';
-                  const wmScale = Math.max(0.5, Math.min(2.2, config.watermarkScale ?? 1));
+                  const wmScale = Math.max(0.35, Math.min(3.2, config.watermarkScale ?? 1));
                   const useGlass = config.watermarkGlassBox ?? true;
                   const wmTrans = config.watermarkTransition || 'fade';
                   const baseTr = isCustomPos ? 'translate(-50%, -50%) ' : '';
@@ -1755,6 +2043,7 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                       style={{
                         opacity: simVisible ? config.watermarkOpacity : 0,
                         transform: `${baseTr}scale(${wmScale})`,
+                        transformOrigin: previewWmTransformOrigin(config.watermarkPosition),
                         ...(isCustomPos
                           ? {
                               left: `${Math.max(4, Math.min(96, config.watermarkX ?? 93))}%`,
@@ -1762,7 +2051,7 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                             }
                           : undefined),
                       }}
-                      className={`pointer-events-none absolute wm-transition-base wm-transition-${wmTrans} ${
+                      className={`absolute wm-transition-base wm-transition-${wmTrans} ${
                         simVisible ? 'wm-shown' : 'wm-hidden'
                       } ${previewPosClass(config.watermarkPosition)}`}
                     >
@@ -1778,13 +2067,81 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                         <img
                           src={config.watermarkUrl || config.logoUrl}
                           alt={config.siteName}
-                          className={`${previewSizeClass(config.watermarkSize)} ${useGlass ? 'rounded-lg' : ''} object-contain`}
+                          className={`${previewSizeClass(config.watermarkSize)} ${useGlass ? 'rounded-lg' : ''} object-contain pointer-events-none`}
                         />
                         {(config.watermarkShowLabel ?? true) && (
-                          <span dir="ltr" className="font-display text-xs font-extrabold text-white pl-1 whitespace-nowrap">
+                          <span dir="ltr" className="font-display text-xs font-extrabold text-white pl-1 whitespace-nowrap pointer-events-none">
                             {config.siteBrandTag}
                           </span>
                         )}
+                        <button
+                          type="button"
+                          data-wm-resize="true"
+                          onPointerDown={handleLogoResizePointerDown}
+                          title="اسحب لتكبير أو تصغير الشعار بحرية"
+                          aria-label="تغيير حجم الشعار"
+                          className="absolute -bottom-1.5 -left-1.5 h-4 w-4 rounded-full border-2 border-white bg-violet-500 shadow-md cursor-nesw-resize hover:scale-125 transition-transform"
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Live Broadcast Overlay Text Preview */}
+                {config.overlayTextEnabled && (simTextContent || config.overlayText) && (() => {
+                  const textPos = config.overlayTextPosition || 'bottom-bar';
+                  const textStyle = config.overlayTextStyle || 'badge';
+                  const textAnim = config.overlayTextAnimation || 'marquee';
+                  const textTrans = config.overlayTextTransition || 'slide';
+                  const textDir = config.overlayTextDirection === 'ltr' ? 'ltr' : 'rtl';
+                  const fontSize = Math.max(10, Math.min(34, Math.round((config.overlayTextSize ?? 15) * 0.85)));
+                  const speedSec = Math.max(6, Math.min(60, config.overlayTextSpeedSec ?? 18));
+                  const isMarquee = textAnim === 'marquee' || textAnim === 'marquee-ltr';
+                  const isCustomPos = textPos === 'custom';
+                  const displayText = simTextContent || config.overlayText || '';
+                  return (
+                    <div
+                      dir={textDir}
+                      style={{
+                        opacity: simTextVisible ? (config.overlayTextOpacity ?? 0.96) : 0,
+                        ...(isCustomPos
+                          ? {
+                              left: `${Math.max(4, Math.min(96, config.overlayTextX ?? 50))}%`,
+                              top: `${Math.max(4, Math.min(96, config.overlayTextY ?? 86))}%`,
+                              transform: 'translate(-50%, -50%)',
+                            }
+                          : undefined),
+                      }}
+                      className={`pointer-events-none absolute z-30 wm-transition-base wm-transition-${textTrans} ${
+                        simTextVisible ? 'wm-shown' : 'wm-hidden'
+                      } ${previewTextPosClass(textPos)}`}
+                    >
+                      <div
+                        style={{
+                          backgroundColor:
+                            textStyle === 'floating'
+                              ? 'transparent'
+                              : hexToRgbaPreview(config.overlayTextBgColor, config.overlayTextBgOpacity ?? 0.72),
+                          color: config.overlayTextColor || '#ffffff',
+                          fontSize: `${fontSize}px`,
+                          fontWeight: config.overlayTextBold ?? true ? 800 : 500,
+                          ['--marquee-speed' as string]: `${speedSec}s`,
+                        }}
+                        className={`px-3 py-1.5 backdrop-blur-sm ${
+                          textStyle === 'ticker'
+                            ? 'w-full rounded-md border-y border-white/15 overflow-hidden'
+                            : textStyle === 'lower-third'
+                              ? `rounded-lg ${textDir === 'rtl' ? 'border-r-4' : 'border-l-4'} ${accent.border}`
+                              : textStyle === 'banner'
+                                ? 'w-full rounded-lg border border-white/15 text-center'
+                                : textStyle === 'floating'
+                                  ? 'drop-shadow-[0_3px_8px_rgba(0,0,0,0.9)]'
+                                  : 'rounded-lg border border-white/15 overflow-hidden'
+                        }`}
+                      >
+                        <div className={`txt-anim-${textAnim} ${isMarquee ? 'inline-block whitespace-nowrap' : ''}`}>
+                          {displayText}
+                        </div>
                       </div>
                     </div>
                   );
@@ -1845,14 +2202,63 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                 </select>
               </label>
 
-              <label className="space-y-1.5">
-                <span className="font-bold text-slate-300">
-                  التكبير الدقيق (Scale): {(config.watermarkScale ?? 1).toFixed(2)}x
-                </span>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-300">
+                    التكبير الحر للشعار (Scale): {(config.watermarkScale ?? 1).toFixed(2)}x
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfig((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                watermarkScale: Math.max(
+                                  0.35,
+                                  Number(((prev.watermarkScale ?? 1) - 0.1).toFixed(2))
+                                ),
+                              }
+                            : prev
+                        )
+                      }
+                      className="rounded-md bg-white/10 px-2 py-0.5 font-mono-num text-[11px] font-bold text-white hover:bg-white/20"
+                    >
+                      −
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfig((prev) => (prev ? { ...prev, watermarkScale: 1 } : prev))}
+                      className="rounded-md bg-white/10 px-2 py-0.5 font-mono-num text-[10px] font-bold text-slate-200 hover:bg-white/20"
+                    >
+                      1.0x
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfig((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                watermarkScale: Math.min(
+                                  3.2,
+                                  Number(((prev.watermarkScale ?? 1) + 0.1).toFixed(2))
+                                ),
+                              }
+                            : prev
+                        )
+                      }
+                      className="rounded-md bg-white/10 px-2 py-0.5 font-mono-num text-[11px] font-bold text-white hover:bg-white/20"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
                 <input
                   type="range"
-                  min={0.5}
-                  max={2.2}
+                  min={0.35}
+                  max={3.2}
                   step={0.05}
                   value={config.watermarkScale ?? 1}
                   onChange={(e) =>
@@ -1860,7 +2266,7 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                   }
                   className="w-full accent-violet-500"
                 />
-              </label>
+              </div>
 
               <label className="space-y-1.5">
                 <span className="font-bold text-slate-300">
@@ -2109,6 +2515,459 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
               </label>
             </div>
 
+            {/* Broadcast Player Text Overlay & Multi-Cue Timings Studio */}
+            <div className="rounded-2xl border border-white/10 bg-[#0A0C16] p-4 sm:p-5 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Type className={`h-4 w-4 ${accent.text}`} />
+                  <div>
+                    <h3 className="text-sm font-extrabold text-white">
+                      النص الاحترافي داخل المشغل والرسائل المجدولة المتعددة
+                    </h3>
+                    <p className="text-[11px] text-slate-400">
+                      يظهر فوق جميع المشغلات وفي وضع ملء الشاشة بمؤثرات احترافية ومدد ظهور متعددة.
+                    </p>
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(config.overlayTextEnabled)}
+                    onChange={(e) => setConfig({ ...config, overlayTextEnabled: e.target.checked })}
+                    className="h-4 w-4 accent-violet-500"
+                  />
+                  <span>تفعيل النص داخل المشغل</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                <label className="space-y-1.5 sm:col-span-2">
+                  <span className="font-bold text-slate-300">النص الرئيسي (يظهر تلقائياً عند عدم وجود رسائل مجدولة)</span>
+                  <input
+                    type="text"
+                    maxLength={300}
+                    placeholder="مثال: أهلاً بكم في منصة ميمي · بث مباشر بأعلى دقة 4K"
+                    value={config.overlayText || ''}
+                    onChange={(e) => setConfig({ ...config, overlayText: e.target.value })}
+                    className="w-full rounded-xl border border-white/12 bg-[#080910] px-3.5 py-2.5 text-sm text-white"
+                  />
+                </label>
+
+                <label className="space-y-1.5">
+                  <span className="font-bold text-slate-300">نمط العرض</span>
+                  <select
+                    value={config.overlayTextStyle || 'badge'}
+                    onChange={(e) =>
+                      setConfig({ ...config, overlayTextStyle: e.target.value as OverlayTextStyle })
+                    }
+                    className="w-full rounded-xl border border-white/12 bg-[#080910] px-3.5 py-2.5 text-sm text-white"
+                  >
+                    {OVERLAY_STYLE_OPTIONS.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="space-y-1.5">
+                  <span className="font-bold text-slate-300">مؤثر الحركة للنص</span>
+                  <select
+                    value={config.overlayTextAnimation || 'marquee'}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        overlayTextAnimation: e.target.value as OverlayTextAnimation,
+                      })
+                    }
+                    className="w-full rounded-xl border border-white/12 bg-[#080910] px-3.5 py-2.5 text-sm text-white"
+                  >
+                    {OVERLAY_ANIM_OPTIONS.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="space-y-1.5">
+                  <span className="font-bold text-slate-300">موضع النص</span>
+                  <select
+                    value={config.overlayTextPosition || 'bottom-bar'}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        overlayTextPosition: e.target.value as OverlayTextPosition,
+                      })
+                    }
+                    className="w-full rounded-xl border border-white/12 bg-[#080910] px-3.5 py-2.5 text-sm text-white"
+                  >
+                    {OVERLAY_POS_OPTIONS.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="space-y-1.5">
+                  <span className="font-bold text-slate-300">تأثير الدخول والخروج</span>
+                  <select
+                    value={config.overlayTextTransition || 'slide'}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        overlayTextTransition: e.target.value as WatermarkTransition,
+                      })
+                    }
+                    className="w-full rounded-xl border border-white/12 bg-[#080910] px-3.5 py-2.5 text-sm text-white"
+                  >
+                    {TRANSITION_OPTIONS.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="space-y-1.5">
+                  <span className="font-bold text-slate-300">
+                    حجم الخط: {config.overlayTextSize ?? 15}px
+                  </span>
+                  <input
+                    type="range"
+                    min={10}
+                    max={44}
+                    step={1}
+                    value={config.overlayTextSize ?? 15}
+                    onChange={(e) =>
+                      setConfig({ ...config, overlayTextSize: Number.parseInt(e.target.value, 10) })
+                    }
+                    className="w-full accent-violet-500"
+                  />
+                </label>
+
+                <label className="space-y-1.5">
+                  <span className="font-bold text-slate-300">
+                    سرعة الشريط المتحرك: {config.overlayTextSpeedSec ?? 18} ثانية
+                  </span>
+                  <input
+                    type="range"
+                    min={6}
+                    max={60}
+                    step={1}
+                    value={config.overlayTextSpeedSec ?? 18}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        overlayTextSpeedSec: Number.parseInt(e.target.value, 10),
+                      })
+                    }
+                    className="w-full accent-violet-500"
+                  />
+                </label>
+
+                <div className="flex items-center gap-4">
+                  <label className="space-y-1 flex-1">
+                    <span className="font-bold text-slate-300 block">لون النص</span>
+                    <input
+                      type="color"
+                      value={config.overlayTextColor || '#ffffff'}
+                      onChange={(e) => setConfig({ ...config, overlayTextColor: e.target.value })}
+                      className="h-9 w-full cursor-pointer rounded-lg border border-white/15 bg-transparent"
+                    />
+                  </label>
+                  <label className="space-y-1 flex-1">
+                    <span className="font-bold text-slate-300 block">لون الخلفية</span>
+                    <input
+                      type="color"
+                      value={config.overlayTextBgColor || '#0b0e18'}
+                      onChange={(e) => setConfig({ ...config, overlayTextBgColor: e.target.value })}
+                      className="h-9 w-full cursor-pointer rounded-lg border border-white/15 bg-transparent"
+                    />
+                  </label>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="block space-y-1">
+                    <span className="font-bold text-slate-300">
+                      شفافية الخلفية: {Math.round((config.overlayTextBgOpacity ?? 0.72) * 100)}%
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={config.overlayTextBgOpacity ?? 0.72}
+                      onChange={(e) =>
+                        setConfig({
+                          ...config,
+                          overlayTextBgOpacity: Number.parseFloat(e.target.value),
+                        })
+                      }
+                      className="w-full accent-violet-500"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="font-bold text-slate-300">
+                      شفافية النص: {Math.round((config.overlayTextOpacity ?? 0.96) * 100)}%
+                    </span>
+                    <input
+                      type="range"
+                      min={0.15}
+                      max={1}
+                      step={0.01}
+                      value={config.overlayTextOpacity ?? 0.96}
+                      onChange={(e) =>
+                        setConfig({
+                          ...config,
+                          overlayTextOpacity: Number.parseFloat(e.target.value),
+                        })
+                      }
+                      className="w-full accent-violet-500"
+                    />
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4 sm:col-span-2">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={config.overlayTextBold ?? true}
+                      onChange={(e) => setConfig({ ...config, overlayTextBold: e.target.checked })}
+                      className="h-4 w-4 accent-violet-500"
+                    />
+                    <span className="font-bold text-slate-200">خط عريض (Bold)</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2">
+                    <span className="font-bold text-slate-300">الاتجاه:</span>
+                    <select
+                      value={config.overlayTextDirection || 'rtl'}
+                      onChange={(e) =>
+                        setConfig({
+                          ...config,
+                          overlayTextDirection: e.target.value === 'ltr' ? 'ltr' : 'rtl',
+                        })
+                      }
+                      className="rounded-lg border border-white/12 bg-[#080910] px-2.5 py-1.5 text-xs text-white"
+                    >
+                      <option value="rtl">عربي (RTL)</option>
+                      <option value="ltr">إنجليزي (LTR)</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+
+              {/* Primary Text Timing Controls */}
+              <div className="border-t border-white/8 pt-4 space-y-3 text-xs">
+                <div className="font-bold text-slate-200">توقيت ظهور النص الرئيسي</div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {DISPLAY_MODE_OPTIONS.map((opt) => {
+                    const active = (config.overlayTextDisplayMode || 'always') === opt.id;
+                    return (
+                      <button
+                        key={`txt_${opt.id}`}
+                        type="button"
+                        onClick={() => setConfig({ ...config, overlayTextDisplayMode: opt.id })}
+                        className={`rounded-xl border p-2.5 text-right transition-all ${
+                          active
+                            ? `${accent.border} ${accent.softBg} text-white`
+                            : 'border-white/10 bg-white/[0.03] text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        <div className="text-xs font-bold">{opt.label}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+                {(config.overlayTextDisplayMode || 'always') !== 'always' && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <label className="space-y-1">
+                      <span className="font-bold text-slate-300">تأخير البداية (ث)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={300}
+                        value={config.overlayTextInitialDelaySec ?? 0}
+                        onChange={(e) =>
+                          setConfig({
+                            ...config,
+                            overlayTextInitialDelaySec: Number.parseInt(e.target.value || '0', 10),
+                          })
+                        }
+                        className="w-full rounded-xl border border-white/12 bg-[#080910] px-3 py-2 font-mono-num text-sm text-white"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-bold text-slate-300">مدة الظهور (ث)</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={300}
+                        value={config.overlayTextVisibleSec ?? 12}
+                        onChange={(e) =>
+                          setConfig({
+                            ...config,
+                            overlayTextVisibleSec: Number.parseInt(e.target.value || '12', 10),
+                          })
+                        }
+                        className="w-full rounded-xl border border-white/12 bg-[#080910] px-3 py-2 font-mono-num text-sm text-white"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-bold text-slate-300">مدة الاختفاء (ث)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={600}
+                        value={config.overlayTextHiddenSec ?? 18}
+                        onChange={(e) =>
+                          setConfig({
+                            ...config,
+                            overlayTextHiddenSec: Number.parseInt(e.target.value || '18', 10),
+                          })
+                        }
+                        className="w-full rounded-xl border border-white/12 bg-[#080910] px-3 py-2 font-mono-num text-sm text-white"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-bold text-slate-300">عدد المرات (0=دائم)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={50}
+                        value={config.overlayTextRepeatCount ?? 0}
+                        onChange={(e) =>
+                          setConfig({
+                            ...config,
+                            overlayTextRepeatCount: Number.parseInt(e.target.value || '0', 10),
+                          })
+                        }
+                        className="w-full rounded-xl border border-white/12 bg-[#080910] px-3 py-2 font-mono-num text-sm text-white"
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              {/* Multi-Cue Timed Messages Editor */}
+              <div className="border-t border-white/8 pt-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-white">
+                      جدولة رسائل نصية متعددة ({(config.overlayTextCues || []).length}/8)
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      أضف عدة نصوص بتوقيتات ومدة ظهور وتكرار مختلفة تتناوب تلقائياً داخل المشغل.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={addOverlayCue}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/8 px-3 py-2 text-xs font-bold text-white hover:bg-white/15"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>إضافة رسالة مجدولة</span>
+                  </button>
+                </div>
+
+                {(config.overlayTextCues || []).length > 0 && (
+                  <div className="space-y-2.5">
+                    {(config.overlayTextCues || []).map((cue, idx) => (
+                      <div
+                        key={cue.id}
+                        className="rounded-xl border border-white/10 bg-[#080A12] p-3 space-y-2.5"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white/10 font-mono-num text-[11px] font-bold text-white">
+                            {idx + 1}
+                          </span>
+                          <input
+                            type="text"
+                            maxLength={220}
+                            value={cue.text}
+                            onChange={(e) => updateOverlayCue(cue.id, { text: e.target.value })}
+                            placeholder="نص الرسالة المجدولة..."
+                            className="flex-1 rounded-lg border border-white/12 bg-[#0F111E] px-3 py-1.5 text-xs text-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => removeOverlayCue(cue.id)}
+                            aria-label="حذف الرسالة"
+                            className="rounded-lg bg-rose-500/15 p-1.5 text-rose-300 hover:bg-rose-500/25"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                          <label className="space-y-1">
+                            <span className="text-slate-400">يبدأ بعد (ث)</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={3600}
+                              value={cue.startDelaySec}
+                              onChange={(e) =>
+                                updateOverlayCue(cue.id, {
+                                  startDelaySec: Number.parseInt(e.target.value || '0', 10),
+                                })
+                              }
+                              className="w-full rounded-lg border border-white/12 bg-[#0F111E] px-2.5 py-1.5 font-mono-num text-white"
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="text-slate-400">مدة الظهور (ث)</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={600}
+                              value={cue.durationSec}
+                              onChange={(e) =>
+                                updateOverlayCue(cue.id, {
+                                  durationSec: Number.parseInt(e.target.value || '10', 10),
+                                })
+                              }
+                              className="w-full rounded-lg border border-white/12 bg-[#0F111E] px-2.5 py-1.5 font-mono-num text-white"
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="text-slate-400">فاصل الاختفاء (ث)</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={1800}
+                              value={cue.gapSec}
+                              onChange={(e) =>
+                                updateOverlayCue(cue.id, {
+                                  gapSec: Number.parseInt(e.target.value || '15', 10),
+                                })
+                              }
+                              className="w-full rounded-lg border border-white/12 bg-[#0F111E] px-2.5 py-1.5 font-mono-num text-white"
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="text-slate-400">التكرار (0=دائم)</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={50}
+                              value={cue.repeatCount}
+                              onChange={(e) =>
+                                updateOverlayCue(cue.id, {
+                                  repeatCount: Number.parseInt(e.target.value || '0', 10),
+                                })
+                              }
+                              className="w-full rounded-lg border border-white/12 bg-[#0F111E] px-2.5 py-1.5 font-mono-num text-white"
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
             <div>
               <button
                 type="button"
@@ -2117,7 +2976,7 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                 className={`inline-flex items-center gap-2 rounded-xl ${accent.solidBg} ${accent.solidHover} px-5 py-2.5 text-xs font-extrabold text-white`}
               >
                 <Save className="h-4 w-4" />
-                <span>حفظ إعدادات الشعار والمؤقت</span>
+                <span>حفظ إعدادات الشعار والنص والمؤقت</span>
               </button>
             </div>
           </div>
@@ -2229,6 +3088,84 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                 />
                 <span className="font-bold text-slate-200">بدء التشغيل مكتوماً افتراضياً</span>
               </label>
+            </div>
+
+            {/* Full Player Controls Suite (Everywhere & Fullscreen) */}
+            <div className="border-t border-white/10 pt-5 space-y-4">
+              <div>
+                <h3 className="text-sm font-extrabold text-white">
+                  التحكم الكامل في عناصر المشغل في جميع المنصات وملء الشاشة
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  تحكم في الأشرطة والأزرار الظاهرة على الهاتف والكمبيوتر والتلفزيون ووضع ملء الشاشة.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                <label className="space-y-1.5">
+                  <span className="font-bold text-slate-300">أبعاد عرض الفيديو الافتراضية</span>
+                  <select
+                    value={config.defaultVideoFit || 'contain'}
+                    onChange={(e) =>
+                      setConfig({ ...config, defaultVideoFit: e.target.value as VideoFitMode })
+                    }
+                    className="w-full rounded-xl border border-white/12 bg-[#080910] px-3.5 py-2.5 text-sm text-white"
+                  >
+                    {VIDEO_FIT_OPTIONS.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="space-y-1.5">
+                  <span className="font-bold text-slate-300">
+                    إخفاء أزرار التحكم تلقائياً: {(config.autoHideControlsSec ?? 5) === 0 ? 'ظاهرة دائماً' : `${config.autoHideControlsSec ?? 5} ثوانٍ`}
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={30}
+                    step={1}
+                    value={config.autoHideControlsSec ?? 5}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        autoHideControlsSec: Number.parseInt(e.target.value, 10),
+                      })
+                    }
+                    className="w-full accent-violet-500"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                {[
+                  { key: 'showPlayerTopBar', label: 'إظهار الشريط العلوي والسيرفرات' },
+                  { key: 'showPlayerEngineBar', label: 'إظهار شريط المشغلات والجودة' },
+                  { key: 'showPlayerBottomControls', label: 'إظهار شريط التحكم السفلي الموحد' },
+                  { key: 'showPlayerDock', label: 'إظهار شريط القنوات السريع أسفل المشغل' },
+                  { key: 'allowFullscreen', label: 'السماح بزر ملء الشاشة' },
+                  { key: 'allowPiP', label: 'السماح بصورة داخل صورة (PiP)' },
+                  { key: 'allowFitToggle', label: 'السماح بتغيير أبعاد الصورة' },
+                  { key: 'allowVolumeControl', label: 'السماح بالتحكم في الصوت والكتم' },
+                ].map((item) => {
+                  const k = item.key as keyof PublicSiteConfig;
+                  const checked = (config[k] as boolean | undefined) ?? true;
+                  return (
+                    <label key={item.key} className="inline-flex items-center gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => setConfig({ ...config, [k]: e.target.checked })}
+                        className="h-4 w-4 accent-violet-500"
+                      />
+                      <span className="font-bold text-slate-200">{item.label}</span>
+                    </label>
+                  );
+                })}
+              </div>
             </div>
 
             <div>

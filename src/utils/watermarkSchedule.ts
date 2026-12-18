@@ -86,3 +86,62 @@ export function evaluateWatermarkSchedule(
     cycleIndex,
   };
 }
+
+export interface OverlayCueScheduleItem {
+  id: string;
+  text: string;
+  startDelaySec: number;
+  durationSec: number;
+  gapSec: number;
+  repeatCount: number;
+}
+
+export interface OverlayCueState {
+  visible: boolean;
+  text: string;
+  activeCueId: string | null;
+  nextTransitionMs: number | null;
+}
+
+/**
+ * Evaluates multiple independent timed text cues (returns the first active cue
+ * at elapsedMs and exact ms until the earliest state change across all cues).
+ */
+export function evaluateOverlayCues(
+  cues: OverlayCueScheduleItem[],
+  elapsedMs: number
+): OverlayCueState {
+  if (!Array.isArray(cues) || cues.length === 0) {
+    return { visible: false, text: '', activeCueId: null, nextTransitionMs: null };
+  }
+
+  let earliestNext: number | null = null;
+  for (const cue of cues) {
+    const res = evaluateWatermarkSchedule(
+      {
+        enabled: true,
+        displayMode: cue.repeatCount > 0 ? 'timed' : 'interval',
+        initialDelaySec: cue.startDelaySec,
+        visibleSec: cue.durationSec,
+        hiddenSec: cue.gapSec,
+        repeatCount: cue.repeatCount,
+      },
+      elapsedMs
+    );
+    if (res.nextTransitionMs !== null) {
+      earliestNext =
+        earliestNext === null ? res.nextTransitionMs : Math.min(earliestNext, res.nextTransitionMs);
+    }
+    if (res.visible) {
+      return {
+        visible: true,
+        text: cue.text,
+        activeCueId: cue.id,
+        nextTransitionMs: res.nextTransitionMs,
+      };
+    }
+  }
+
+  return { visible: false, text: '', activeCueId: null, nextTransitionMs: earliestNext };
+}
+

@@ -6,9 +6,14 @@ import type {
   AdminSiteConfig,
   CustomChannelEntry,
   ExtraServerEntry,
+  OverlayTextAnimation,
+  OverlayTextCue,
+  OverlayTextPosition,
+  OverlayTextStyle,
   PublicSiteConfig,
   QualityCapOption,
   SiteTemplateId,
+  VideoFitMode,
   WatermarkAnimation,
   WatermarkDisplayMode,
   WatermarkPosition,
@@ -76,6 +81,29 @@ const DEFAULT_PUBLIC_CONFIG: PublicSiteConfig = {
   watermarkRepeatCount: 0,
   watermarkTransition: 'fade',
 
+  overlayTextEnabled: false,
+  overlayText: 'مرحباً بكم في بث ميمي - MEMI TV المباشر',
+  overlayTextStyle: 'ticker',
+  overlayTextAnimation: 'marquee',
+  overlayTextPosition: 'bottom-bar',
+  overlayTextX: 50,
+  overlayTextY: 86,
+  overlayTextSize: 16,
+  overlayTextColor: '#ffffff',
+  overlayTextBgColor: '#090a14',
+  overlayTextBgOpacity: 0.72,
+  overlayTextOpacity: 0.96,
+  overlayTextBold: true,
+  overlayTextDirection: 'rtl',
+  overlayTextDisplayMode: 'always',
+  overlayTextInitialDelaySec: 0,
+  overlayTextVisibleSec: 12,
+  overlayTextHiddenSec: 18,
+  overlayTextRepeatCount: 0,
+  overlayTextTransition: 'fade',
+  overlayTextSpeedSec: 18,
+  overlayTextCues: [],
+
   defaultEngine: 'auto',
   smartAbrEnabled: true,
   maxQualityCap: 'auto',
@@ -83,6 +111,16 @@ const DEFAULT_PUBLIC_CONFIG: PublicSiteConfig = {
   lockPlayingStream: true,
   autoPlayOnSelect: true,
   defaultMuted: false,
+  defaultVideoFit: 'contain',
+  showPlayerTopBar: true,
+  showPlayerEngineBar: true,
+  showPlayerDock: true,
+  showPlayerBottomControls: true,
+  allowFullscreen: true,
+  allowPiP: true,
+  allowFitToggle: true,
+  allowVolumeControl: true,
+  autoHideControlsSec: 4,
 
   fgCode: (process.env.DEFAULT_FG_CODE || '232425').replace(/\s+/g, '') || '232425',
   autoAcceptTerms: true,
@@ -256,6 +294,77 @@ const VALID_ANIMATIONS = new Set<WatermarkAnimation>([
 ]);
 const VALID_WM_MODES = new Set<WatermarkDisplayMode>(['always', 'interval', 'timed']);
 const VALID_WM_TRANSITIONS = new Set<WatermarkTransition>(['fade', 'slide', 'zoom', 'blur']);
+const VALID_OVERLAY_STYLES = new Set<OverlayTextStyle>([
+  'badge',
+  'ticker',
+  'lower-third',
+  'floating',
+  'banner',
+]);
+const VALID_OVERLAY_ANIMS = new Set<OverlayTextAnimation>([
+  'none',
+  'marquee',
+  'marquee-ltr',
+  'pulse',
+  'glow',
+  'bounce',
+  'shimmer',
+  'wave',
+]);
+const VALID_OVERLAY_POSITIONS = new Set<OverlayTextPosition>([
+  'top-right',
+  'top-left',
+  'bottom-right',
+  'bottom-left',
+  'top-bar',
+  'bottom-bar',
+  'center',
+  'custom',
+]);
+const VALID_VIDEO_FITS = new Set<VideoFitMode>(['contain', 'cover', 'fill']);
+
+function cleanHexColor(val: unknown, fallback: string): string {
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed.toLowerCase() : fallback;
+}
+
+function sanitizeOverlayCues(raw: unknown): OverlayTextCue[] {
+  if (!Array.isArray(raw)) return [];
+  const out: OverlayTextCue[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<OverlayTextCue>;
+    const text = typeof obj.text === 'string' ? obj.text.trim().slice(0, 220) : '';
+    if (!text) continue;
+    const id =
+      typeof obj.id === 'string' && /^[a-zA-Z0-9_-]{2,40}$/.test(obj.id)
+        ? obj.id
+        : `cue_${crypto.randomBytes(4).toString('hex')}`;
+    out.push({
+      id,
+      text,
+      startDelaySec:
+        typeof obj.startDelaySec === 'number' && Number.isFinite(obj.startDelaySec)
+          ? Math.max(0, Math.min(3600, Math.round(obj.startDelaySec)))
+          : 0,
+      durationSec:
+        typeof obj.durationSec === 'number' && Number.isFinite(obj.durationSec)
+          ? Math.max(1, Math.min(600, Math.round(obj.durationSec)))
+          : 10,
+      gapSec:
+        typeof obj.gapSec === 'number' && Number.isFinite(obj.gapSec)
+          ? Math.max(0, Math.min(1800, Math.round(obj.gapSec)))
+          : 20,
+      repeatCount:
+        typeof obj.repeatCount === 'number' && Number.isFinite(obj.repeatCount)
+          ? Math.max(0, Math.min(50, Math.round(obj.repeatCount)))
+          : 0,
+    });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
 const VALID_TEMPLATES = new Set<SiteTemplateId>([
   'android-tv',
   'tod-cinema',
@@ -576,7 +685,7 @@ class AdminStore {
         patch.watermarkSize && VALID_SIZES.has(patch.watermarkSize) ? patch.watermarkSize : cur.watermarkSize,
       watermarkScale:
         typeof patch.watermarkScale === 'number' && Number.isFinite(patch.watermarkScale)
-          ? Math.max(0.5, Math.min(2.2, Number(patch.watermarkScale.toFixed(2))))
+          ? Math.max(0.35, Math.min(3.2, Number(patch.watermarkScale.toFixed(2))))
           : (cur.watermarkScale ?? 1),
       watermarkAnimation:
         patch.watermarkAnimation && VALID_ANIMATIONS.has(patch.watermarkAnimation)
@@ -611,6 +720,83 @@ class AdminStore {
           ? patch.watermarkTransition
           : (cur.watermarkTransition || 'fade'),
 
+      overlayTextEnabled:
+        patch.overlayTextEnabled !== undefined ? Boolean(patch.overlayTextEnabled) : (cur.overlayTextEnabled ?? false),
+      overlayText:
+        patch.overlayText !== undefined
+          ? patch.overlayText.trim().slice(0, 300)
+          : (cur.overlayText || ''),
+      overlayTextStyle:
+        patch.overlayTextStyle && VALID_OVERLAY_STYLES.has(patch.overlayTextStyle)
+          ? patch.overlayTextStyle
+          : (cur.overlayTextStyle || 'ticker'),
+      overlayTextAnimation:
+        patch.overlayTextAnimation && VALID_OVERLAY_ANIMS.has(patch.overlayTextAnimation)
+          ? patch.overlayTextAnimation
+          : (cur.overlayTextAnimation || 'marquee'),
+      overlayTextPosition:
+        patch.overlayTextPosition && VALID_OVERLAY_POSITIONS.has(patch.overlayTextPosition)
+          ? patch.overlayTextPosition
+          : (cur.overlayTextPosition || 'bottom-bar'),
+      overlayTextX:
+        typeof patch.overlayTextX === 'number' && Number.isFinite(patch.overlayTextX)
+          ? Math.max(4, Math.min(96, Number(patch.overlayTextX.toFixed(1))))
+          : (cur.overlayTextX ?? 50),
+      overlayTextY:
+        typeof patch.overlayTextY === 'number' && Number.isFinite(patch.overlayTextY)
+          ? Math.max(4, Math.min(96, Number(patch.overlayTextY.toFixed(1))))
+          : (cur.overlayTextY ?? 86),
+      overlayTextSize:
+        typeof patch.overlayTextSize === 'number' && Number.isFinite(patch.overlayTextSize)
+          ? Math.max(10, Math.min(44, Math.round(patch.overlayTextSize)))
+          : (cur.overlayTextSize ?? 16),
+      overlayTextColor: cleanHexColor(patch.overlayTextColor, cur.overlayTextColor || '#ffffff'),
+      overlayTextBgColor: cleanHexColor(patch.overlayTextBgColor, cur.overlayTextBgColor || '#090a14'),
+      overlayTextBgOpacity:
+        typeof patch.overlayTextBgOpacity === 'number' && Number.isFinite(patch.overlayTextBgOpacity)
+          ? Math.max(0, Math.min(1, Number(patch.overlayTextBgOpacity.toFixed(2))))
+          : (cur.overlayTextBgOpacity ?? 0.72),
+      overlayTextOpacity:
+        typeof patch.overlayTextOpacity === 'number' && Number.isFinite(patch.overlayTextOpacity)
+          ? Math.max(0.15, Math.min(1, Number(patch.overlayTextOpacity.toFixed(2))))
+          : (cur.overlayTextOpacity ?? 0.96),
+      overlayTextBold:
+        patch.overlayTextBold !== undefined ? Boolean(patch.overlayTextBold) : (cur.overlayTextBold ?? true),
+      overlayTextDirection:
+        patch.overlayTextDirection === 'ltr' || patch.overlayTextDirection === 'rtl'
+          ? patch.overlayTextDirection
+          : (cur.overlayTextDirection || 'rtl'),
+      overlayTextDisplayMode:
+        patch.overlayTextDisplayMode && VALID_WM_MODES.has(patch.overlayTextDisplayMode)
+          ? patch.overlayTextDisplayMode
+          : (cur.overlayTextDisplayMode || 'always'),
+      overlayTextInitialDelaySec:
+        typeof patch.overlayTextInitialDelaySec === 'number' && Number.isFinite(patch.overlayTextInitialDelaySec)
+          ? Math.max(0, Math.min(300, Math.round(patch.overlayTextInitialDelaySec)))
+          : (cur.overlayTextInitialDelaySec ?? 0),
+      overlayTextVisibleSec:
+        typeof patch.overlayTextVisibleSec === 'number' && Number.isFinite(patch.overlayTextVisibleSec)
+          ? Math.max(1, Math.min(300, Math.round(patch.overlayTextVisibleSec)))
+          : (cur.overlayTextVisibleSec ?? 12),
+      overlayTextHiddenSec:
+        typeof patch.overlayTextHiddenSec === 'number' && Number.isFinite(patch.overlayTextHiddenSec)
+          ? Math.max(0, Math.min(600, Math.round(patch.overlayTextHiddenSec)))
+          : (cur.overlayTextHiddenSec ?? 18),
+      overlayTextRepeatCount:
+        typeof patch.overlayTextRepeatCount === 'number' && Number.isFinite(patch.overlayTextRepeatCount)
+          ? Math.max(0, Math.min(50, Math.round(patch.overlayTextRepeatCount)))
+          : (cur.overlayTextRepeatCount ?? 0),
+      overlayTextTransition:
+        patch.overlayTextTransition && VALID_WM_TRANSITIONS.has(patch.overlayTextTransition)
+          ? patch.overlayTextTransition
+          : (cur.overlayTextTransition || 'fade'),
+      overlayTextSpeedSec:
+        typeof patch.overlayTextSpeedSec === 'number' && Number.isFinite(patch.overlayTextSpeedSec)
+          ? Math.max(6, Math.min(60, Math.round(patch.overlayTextSpeedSec)))
+          : (cur.overlayTextSpeedSec ?? 18),
+      overlayTextCues:
+        patch.overlayTextCues !== undefined ? sanitizeOverlayCues(patch.overlayTextCues) : (cur.overlayTextCues || []),
+
       defaultEngine:
         patch.defaultEngine && VALID_ENGINES.has(patch.defaultEngine) ? patch.defaultEngine : cur.defaultEngine,
       smartAbrEnabled:
@@ -624,6 +810,30 @@ class AdminStore {
       autoPlayOnSelect:
         patch.autoPlayOnSelect !== undefined ? Boolean(patch.autoPlayOnSelect) : (cur.autoPlayOnSelect ?? true),
       defaultMuted: patch.defaultMuted !== undefined ? Boolean(patch.defaultMuted) : cur.defaultMuted,
+      defaultVideoFit:
+        patch.defaultVideoFit && VALID_VIDEO_FITS.has(patch.defaultVideoFit)
+          ? patch.defaultVideoFit
+          : (cur.defaultVideoFit || 'contain'),
+      showPlayerTopBar:
+        patch.showPlayerTopBar !== undefined ? Boolean(patch.showPlayerTopBar) : (cur.showPlayerTopBar ?? true),
+      showPlayerEngineBar:
+        patch.showPlayerEngineBar !== undefined ? Boolean(patch.showPlayerEngineBar) : (cur.showPlayerEngineBar ?? true),
+      showPlayerDock:
+        patch.showPlayerDock !== undefined ? Boolean(patch.showPlayerDock) : (cur.showPlayerDock ?? true),
+      showPlayerBottomControls:
+        patch.showPlayerBottomControls !== undefined ? Boolean(patch.showPlayerBottomControls) : (cur.showPlayerBottomControls ?? true),
+      allowFullscreen:
+        patch.allowFullscreen !== undefined ? Boolean(patch.allowFullscreen) : (cur.allowFullscreen ?? true),
+      allowPiP:
+        patch.allowPiP !== undefined ? Boolean(patch.allowPiP) : (cur.allowPiP ?? true),
+      allowFitToggle:
+        patch.allowFitToggle !== undefined ? Boolean(patch.allowFitToggle) : (cur.allowFitToggle ?? true),
+      allowVolumeControl:
+        patch.allowVolumeControl !== undefined ? Boolean(patch.allowVolumeControl) : (cur.allowVolumeControl ?? true),
+      autoHideControlsSec:
+        typeof patch.autoHideControlsSec === 'number' && Number.isFinite(patch.autoHideControlsSec)
+          ? Math.max(0, Math.min(30, Math.round(patch.autoHideControlsSec)))
+          : (cur.autoHideControlsSec ?? 4),
 
       fgCode:
         patch.fgCode !== undefined

@@ -186,6 +186,28 @@ export function subscribeSiteConfig(
       assign('watermarkHiddenSec', data.watermarkHiddenSec);
       assign('watermarkRepeatCount', data.watermarkRepeatCount);
       assign('watermarkTransition', data.watermarkTransition);
+      assign('overlayTextEnabled', data.overlayTextEnabled);
+      assign('overlayText', data.overlayText);
+      assign('overlayTextStyle', data.overlayTextStyle);
+      assign('overlayTextAnimation', data.overlayTextAnimation);
+      assign('overlayTextPosition', data.overlayTextPosition);
+      assign('overlayTextX', data.overlayTextX);
+      assign('overlayTextY', data.overlayTextY);
+      assign('overlayTextSize', data.overlayTextSize);
+      assign('overlayTextColor', data.overlayTextColor);
+      assign('overlayTextBgColor', data.overlayTextBgColor);
+      assign('overlayTextBgOpacity', data.overlayTextBgOpacity);
+      assign('overlayTextOpacity', data.overlayTextOpacity);
+      assign('overlayTextBold', data.overlayTextBold);
+      assign('overlayTextDirection', data.overlayTextDirection);
+      assign('overlayTextDisplayMode', data.overlayTextDisplayMode);
+      assign('overlayTextInitialDelaySec', data.overlayTextInitialDelaySec);
+      assign('overlayTextVisibleSec', data.overlayTextVisibleSec);
+      assign('overlayTextHiddenSec', data.overlayTextHiddenSec);
+      assign('overlayTextRepeatCount', data.overlayTextRepeatCount);
+      assign('overlayTextTransition', data.overlayTextTransition);
+      assign('overlayTextSpeedSec', data.overlayTextSpeedSec);
+      assign('overlayTextCues', data.overlayTextCues);
       assign('defaultEngine', data.defaultEngine);
       assign('smartAbrEnabled', data.smartAbrEnabled);
       assign('maxQualityCap', data.maxQualityCap);
@@ -193,6 +215,16 @@ export function subscribeSiteConfig(
       assign('lockPlayingStream', data.lockPlayingStream);
       assign('autoPlayOnSelect', data.autoPlayOnSelect);
       assign('defaultMuted', data.defaultMuted);
+      assign('defaultVideoFit', data.defaultVideoFit);
+      assign('showPlayerTopBar', data.showPlayerTopBar);
+      assign('showPlayerEngineBar', data.showPlayerEngineBar);
+      assign('showPlayerDock', data.showPlayerDock);
+      assign('showPlayerBottomControls', data.showPlayerBottomControls);
+      assign('allowFullscreen', data.allowFullscreen);
+      assign('allowPiP', data.allowPiP);
+      assign('allowFitToggle', data.allowFitToggle);
+      assign('allowVolumeControl', data.allowVolumeControl);
+      assign('autoHideControlsSec', data.autoHideControlsSec);
       assign('fgCode', data.fgCode);
       assign('autoAcceptTerms', data.autoAcceptTerms);
       assign('syncIntervalSeconds', data.syncIntervalSeconds);
@@ -210,6 +242,12 @@ export function subscribeSiteConfig(
   );
 }
 
+function sanitizeHexColor(val: string | undefined, fallback: string): string {
+  if (!val) return fallback;
+  const trimmed = val.trim();
+  return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed : fallback;
+}
+
 /**
  * Push public site configuration to Firestore (requires verified admin Google sign-in).
  * Never stores base64 images or auth secrets in Firestore.
@@ -217,6 +255,17 @@ export function subscribeSiteConfig(
 export async function saveSiteConfigToFirestore(cfg: PublicSiteConfig): Promise<void> {
   const user = auth.currentUser;
   if (!user) throw new Error('يجب تسجيل الدخول بحساب Google المسؤول للمزامنة السحابية');
+
+  const safeCues = Array.isArray(cfg.overlayTextCues)
+    ? cfg.overlayTextCues.slice(0, 8).map((c, idx) => ({
+        id: String(c.id || `cue_${idx + 1}`).slice(0, 48),
+        text: String(c.text || '').trim().slice(0, 220),
+        startDelaySec: Math.round(clampNum(c.startDelaySec, 0, 3600, 0)),
+        durationSec: Math.round(clampNum(c.durationSec, 1, 600, 10)),
+        gapSec: Math.round(clampNum(c.gapSec, 0, 1800, 15)),
+        repeatCount: Math.round(clampNum(c.repeatCount, 0, 50, 0)),
+      }))
+    : [];
 
   const payload = {
     siteName: (cfg.siteName || 'ميمي').slice(0, 40),
@@ -239,7 +288,7 @@ export async function saveSiteConfigToFirestore(cfg: PublicSiteConfig): Promise<
     watermarkY: Number(clampNum(cfg.watermarkY, 4, 96, 8).toFixed(1)),
     watermarkOpacity: Number(clampNum(cfg.watermarkOpacity, 0.15, 1, 0.9).toFixed(2)),
     watermarkSize: cfg.watermarkSize || 'md',
-    watermarkScale: Number(clampNum(cfg.watermarkScale, 0.5, 2.2, 1).toFixed(2)),
+    watermarkScale: Number(clampNum(cfg.watermarkScale, 0.35, 3.2, 1).toFixed(2)),
     watermarkAnimation: cfg.watermarkAnimation || 'shine',
     watermarkShowLabel: cfg.watermarkShowLabel ?? true,
     watermarkGlassBox: cfg.watermarkGlassBox ?? true,
@@ -249,6 +298,28 @@ export async function saveSiteConfigToFirestore(cfg: PublicSiteConfig): Promise<
     watermarkHiddenSec: Math.round(clampNum(cfg.watermarkHiddenSec, 0, 600, 18)),
     watermarkRepeatCount: Math.round(clampNum(cfg.watermarkRepeatCount, 0, 50, 0)),
     watermarkTransition: cfg.watermarkTransition || 'fade',
+    overlayTextEnabled: Boolean(cfg.overlayTextEnabled),
+    overlayText: (cfg.overlayText || '').slice(0, 300),
+    overlayTextStyle: cfg.overlayTextStyle || 'badge',
+    overlayTextAnimation: cfg.overlayTextAnimation || 'marquee',
+    overlayTextPosition: cfg.overlayTextPosition || 'bottom-bar',
+    overlayTextX: Number(clampNum(cfg.overlayTextX, 4, 96, 50).toFixed(1)),
+    overlayTextY: Number(clampNum(cfg.overlayTextY, 4, 96, 86).toFixed(1)),
+    overlayTextSize: Math.round(clampNum(cfg.overlayTextSize, 10, 44, 15)),
+    overlayTextColor: sanitizeHexColor(cfg.overlayTextColor, '#ffffff'),
+    overlayTextBgColor: sanitizeHexColor(cfg.overlayTextBgColor, '#0b0e18'),
+    overlayTextBgOpacity: Number(clampNum(cfg.overlayTextBgOpacity, 0, 1, 0.72).toFixed(2)),
+    overlayTextOpacity: Number(clampNum(cfg.overlayTextOpacity, 0.15, 1, 0.96).toFixed(2)),
+    overlayTextBold: cfg.overlayTextBold ?? true,
+    overlayTextDirection: cfg.overlayTextDirection === 'ltr' ? 'ltr' : 'rtl',
+    overlayTextDisplayMode: cfg.overlayTextDisplayMode || 'always',
+    overlayTextInitialDelaySec: Math.round(clampNum(cfg.overlayTextInitialDelaySec, 0, 300, 0)),
+    overlayTextVisibleSec: Math.round(clampNum(cfg.overlayTextVisibleSec, 1, 300, 12)),
+    overlayTextHiddenSec: Math.round(clampNum(cfg.overlayTextHiddenSec, 0, 600, 18)),
+    overlayTextRepeatCount: Math.round(clampNum(cfg.overlayTextRepeatCount, 0, 50, 0)),
+    overlayTextTransition: cfg.overlayTextTransition || 'slide',
+    overlayTextSpeedSec: Math.round(clampNum(cfg.overlayTextSpeedSec, 6, 60, 18)),
+    overlayTextCues: safeCues,
     defaultEngine: cfg.defaultEngine || 'auto',
     smartAbrEnabled: Boolean(cfg.smartAbrEnabled),
     maxQualityCap: cfg.maxQualityCap || 'auto',
@@ -256,6 +327,16 @@ export async function saveSiteConfigToFirestore(cfg: PublicSiteConfig): Promise<
     lockPlayingStream: cfg.lockPlayingStream ?? true,
     autoPlayOnSelect: cfg.autoPlayOnSelect ?? true,
     defaultMuted: Boolean(cfg.defaultMuted),
+    defaultVideoFit: cfg.defaultVideoFit || 'contain',
+    showPlayerTopBar: cfg.showPlayerTopBar ?? true,
+    showPlayerEngineBar: cfg.showPlayerEngineBar ?? true,
+    showPlayerDock: cfg.showPlayerDock ?? true,
+    showPlayerBottomControls: cfg.showPlayerBottomControls ?? true,
+    allowFullscreen: cfg.allowFullscreen ?? true,
+    allowPiP: cfg.allowPiP ?? true,
+    allowFitToggle: cfg.allowFitToggle ?? true,
+    allowVolumeControl: cfg.allowVolumeControl ?? true,
+    autoHideControlsSec: Math.round(clampNum(cfg.autoHideControlsSec, 0, 30, 5)),
     fgCode: (cfg.fgCode || '232425').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || '232425',
     autoAcceptTerms: Boolean(cfg.autoAcceptTerms),
     syncIntervalSeconds: Math.round(clampNum(cfg.syncIntervalSeconds, 20, 600, 45)),

@@ -26,6 +26,39 @@ export type WatermarkDisplayMode = 'always' | 'interval' | 'timed';
 
 export type WatermarkTransition = 'fade' | 'slide' | 'zoom' | 'blur';
 
+export type OverlayTextStyle = 'badge' | 'ticker' | 'lower-third' | 'floating' | 'banner';
+
+export type OverlayTextAnimation =
+  | 'none'
+  | 'marquee'
+  | 'marquee-ltr'
+  | 'pulse'
+  | 'glow'
+  | 'bounce'
+  | 'shimmer'
+  | 'wave';
+
+export type OverlayTextPosition =
+  | 'top-right'
+  | 'top-left'
+  | 'bottom-right'
+  | 'bottom-left'
+  | 'top-bar'
+  | 'bottom-bar'
+  | 'center'
+  | 'custom';
+
+export type VideoFitMode = 'contain' | 'cover' | 'fill';
+
+export interface OverlayTextCue {
+  id: string;
+  text: string;
+  startDelaySec: number; // 0 - 3600
+  durationSec: number; // 1 - 600
+  gapSec: number; // 0 - 1800
+  repeatCount: number; // 0 = unlimited, 1 - 50
+}
+
 export type SiteTemplateId =
   | 'android-tv'
   | 'tod-cinema'
@@ -82,7 +115,7 @@ export interface PublicSiteConfig {
   watermarkY: number; // 0-100 % when custom
   watermarkOpacity: number;
   watermarkSize: WatermarkSize;
-  watermarkScale?: number; // 0.5 - 2.2 fine scale multiplier
+  watermarkScale?: number; // 0.35 - 3.2 free scale multiplier
   watermarkAnimation: WatermarkAnimation;
   watermarkShowLabel: boolean;
   watermarkGlassBox?: boolean; // false = clean transparent floating logo (ideal after bg removal)
@@ -93,7 +126,31 @@ export interface PublicSiteConfig {
   watermarkRepeatCount?: number; // 0 = unlimited, 1 - 50
   watermarkTransition?: WatermarkTransition; // 'fade' | 'slide' | 'zoom' | 'blur'
 
-  // Playback & smart adaptive quality + stream stability lock
+  // Broadcast Player Text Overlay + Multiple Timed Cues
+  overlayTextEnabled?: boolean;
+  overlayText?: string;
+  overlayTextStyle?: OverlayTextStyle;
+  overlayTextAnimation?: OverlayTextAnimation;
+  overlayTextPosition?: OverlayTextPosition;
+  overlayTextX?: number; // 4 - 96 %
+  overlayTextY?: number; // 4 - 96 %
+  overlayTextSize?: number; // 10 - 44 px
+  overlayTextColor?: string; // hex #RRGGBB
+  overlayTextBgColor?: string; // hex #RRGGBB
+  overlayTextBgOpacity?: number; // 0 - 1
+  overlayTextOpacity?: number; // 0.15 - 1
+  overlayTextBold?: boolean;
+  overlayTextDirection?: 'rtl' | 'ltr';
+  overlayTextDisplayMode?: WatermarkDisplayMode;
+  overlayTextInitialDelaySec?: number; // 0 - 300
+  overlayTextVisibleSec?: number; // 1 - 300
+  overlayTextHiddenSec?: number; // 0 - 600
+  overlayTextRepeatCount?: number; // 0 = unlimited, 1 - 50
+  overlayTextTransition?: WatermarkTransition;
+  overlayTextSpeedSec?: number; // 6 - 60s marquee duration
+  overlayTextCues?: OverlayTextCue[]; // optional multi-slot scheduled texts
+
+  // Full Player Controls Suite (Desktop / Tablet / Mobile / Smart TV / Fullscreen)
   defaultEngine: PlayerEngineId;
   smartAbrEnabled: boolean;
   maxQualityCap: QualityCapOption;
@@ -101,6 +158,16 @@ export interface PublicSiteConfig {
   lockPlayingStream: boolean;
   autoPlayOnSelect: boolean;
   defaultMuted: boolean;
+  defaultVideoFit?: VideoFitMode;
+  showPlayerTopBar?: boolean;
+  showPlayerEngineBar?: boolean;
+  showPlayerDock?: boolean;
+  showPlayerBottomControls?: boolean;
+  allowFullscreen?: boolean;
+  allowPiP?: boolean;
+  allowFitToggle?: boolean;
+  allowVolumeControl?: boolean;
+  autoHideControlsSec?: number; // 0 = always visible, 2 - 30s
 
   // Source & silent auto-sync
   fgCode: string;
