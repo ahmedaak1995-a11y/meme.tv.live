@@ -1053,7 +1053,7 @@ class AdminStore {
       } else if (trimmed.startsWith('data:')) {
         throw new Error('يجب رفع الصورة أولاً بدلاً من تخزين رابط base64');
       } else if (isSafeAssetOrUrl(trimmed)) {
-        nextLogo = trimmed.slice(0, 512);
+        nextLogo = trimmed.slice(0, 1024);
       } else {
         throw new Error('رابط أيقونة القناة غير صالح');
       }
@@ -1153,7 +1153,7 @@ class AdminStore {
           name,
           topicId: cleanString(ch.topicId, 'bein_sport', 80),
           type: ch.type === 'radio' ? 'radio' : 'tv',
-          logoUrl: ch.logoUrl && isSafeAssetOrUrl(ch.logoUrl) ? ch.logoUrl.trim().slice(0, 512) : '',
+          logoUrl: ch.logoUrl && isSafeAssetOrUrl(ch.logoUrl) ? ch.logoUrl.trim().slice(0, 1024) : '',
           featured: Boolean(ch.featured),
           servers,
         });
@@ -1181,7 +1181,7 @@ class AdminStore {
       const name = entry.name ? cleanString(entry.name, '', 120) : undefined;
       const logoUrl =
         entry.logoUrl && !entry.logoUrl.startsWith('data:') && isSafeAssetOrUrl(entry.logoUrl)
-          ? entry.logoUrl.trim().slice(0, 512)
+          ? entry.logoUrl.trim().slice(0, 1024)
           : undefined;
       const preferredEngine =
         entry.preferredEngine && VALID_ENGINES.has(entry.preferredEngine)
@@ -1201,6 +1201,31 @@ class AdminStore {
       config: {
         ...this.state.config,
         channelOverrides: nextMap,
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    this.persistSync(this.state);
+  }
+
+  replaceAllExtraServers(extraServers: Record<string, ExtraServerEntry[]>): void {
+    const nextMap: Record<string, ExtraServerEntry[]> = {};
+    for (const [rawId, list] of Object.entries(extraServers || {})) {
+      const cleanId = rawId.trim().slice(0, 120);
+      if (!cleanId || !/^[a-zA-Z0-9._-]{2,120}$/.test(cleanId)) continue;
+      if (!Array.isArray(list)) continue;
+      const valid = list
+        .slice(0, 20)
+        .map((s) => sanitizeServerEntry(s))
+        .filter((s): s is ExtraServerEntry => s !== null);
+      if (valid.length > 0) {
+        nextMap[cleanId] = valid;
+      }
+    }
+    this.state = {
+      ...this.state,
+      config: {
+        ...this.state.config,
+        extraServers: nextMap,
       },
       updatedAt: new Date().toISOString(),
     };

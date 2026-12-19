@@ -122,6 +122,18 @@
       },
       "required": ["channelId", "updatedAt", "updatedBy"]
     },
+    "ExtraServerGroup": {
+      "title": "ExtraServerGroup",
+      "description": "Admin-added backup stream servers attached to an existing channel ID.",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string" },
+        "servers": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string" }
+      },
+      "required": ["channelId", "servers", "updatedAt", "updatedBy"]
+    },
     "FavoriteChannel": {
       "title": "FavoriteChannel",
       "description": "Per-user synced favorite channel reference.",
@@ -159,6 +171,10 @@
     "/channelOverrides/{channelId}": {
       "schema": "ChannelOverride",
       "description": "Publicly readable per-channel name, icon, and preferred best player overrides, writable only by verified admin."
+    },
+    "/extraServers/{channelId}": {
+      "schema": "ExtraServerGroup",
+      "description": "Publicly readable admin-added backup servers per channel ID, writable only by verified admin."
     },
     "/userFavorites/{userId}/channels/{channelId}": {
       "schema": "FavoriteChannel",

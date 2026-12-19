@@ -693,4 +693,45 @@ test('adminStore channel overrides rename, set icon URL, assign best player, and
   }
 });
 
-
+test('adminStore.replaceAllExtraServers validates URLs, preserves DRM ClearKey fields, and skips invalid entries', () => {
+  const original = { ...(adminStore.getPublicConfig().extraServers || {}) };
+  try {
+    adminStore.replaceAllExtraServers({
+      live_tv_test_cloud: [
+        {
+          id: 'srv_ok_1',
+          label: 'سيرفر سحابي 1',
+          url: 'https://cdn.example.com/live/stream.mpd',
+          format: 'dash',
+          qualityTag: 'FHD',
+          kidHex: '0123456789abcdef0123456789abcdef',
+          keyHex: 'fedcba9876543210fedcba9876543210',
+        },
+        {
+          id: 'srv_bad_js',
+          label: 'خطر',
+          url: 'javascript:alert(1)',
+          format: 'hls',
+          qualityTag: 'SD',
+        },
+      ],
+      'invalid id!': [
+        {
+          id: 'srv_skip',
+          label: 'تخطي',
+          url: 'https://cdn.example.com/skip.m3u8',
+          format: 'hls',
+          qualityTag: 'HD',
+        },
+      ],
+    });
+    const extra = adminStore.getPublicConfig().extraServers;
+    assert.ok(extra.live_tv_test_cloud);
+    assert.equal(extra.live_tv_test_cloud.length, 1);
+    assert.equal(extra.live_tv_test_cloud[0].kidHex, '0123456789abcdef0123456789abcdef');
+    assert.equal(extra.live_tv_test_cloud[0].keyHex, 'fedcba9876543210fedcba9876543210');
+    assert.equal(extra['invalid id!'], undefined);
+  } finally {
+    adminStore.replaceAllExtraServers(original);
+  }
+});

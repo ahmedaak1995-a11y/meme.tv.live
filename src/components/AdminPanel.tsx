@@ -64,19 +64,26 @@ import type {
 } from '../types/config';
 import { ACCENT_PALETTES, SITE_TEMPLATES, getAccentPalette } from '../utils/accentTheme';
 import {
+  BOOTSTRAP_ADMIN_EMAIL,
+  CLOUD_DATABASE_ID,
+  CLOUD_PROJECT_ID,
   deleteChannelOverrideFromFirestore,
   deleteCustomChannelFromFirestore,
+  deleteExtraServersForChannelFromFirestore,
   describeFirestoreErrorAr,
   isVerifiedAdminUser,
   observeAuth,
   pullFullCloudSnapshotFromFirestore,
   saveChannelOverrideToFirestore,
   saveCustomChannelToFirestore,
+  saveExtraServersForChannelToFirestore,
   saveSiteConfigToFirestore,
   signInWithGoogleAccount,
   signOutFirebase,
   syncAllChannelOverridesToFirestore,
   syncAllCustomChannelsToFirestore,
+  syncAllExtraServersToFirestore,
+  verifyCloudAdminAccess,
 } from '../firebase';
 import {
   hexToRgb,
@@ -339,8 +346,10 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
   const [fbUser, setFbUser] = useState<User | null>(null);
   const [syncingCloud, setSyncingCloud] = useState(false);
   const [pullingCloud, setPullingCloud] = useState(false);
+  const [checkingCloud, setCheckingCloud] = useState(false);
   const [lastCloudSyncAt, setLastCloudSyncAt] = useState<string | null>(null);
   const [cloudError, setCloudError] = useState<string | null>(null);
+  const [cloudDiagnostic, setCloudDiagnostic] = useState<string | null>(null);
   const isCloudAdmin = isVerifiedAdminUser(fbUser);
 
   // Best-player optimizer script state
@@ -772,7 +781,7 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
           return;
         }
       }
-      showToast('ok', 'تم حفظ الإعدادات وتطبيقها فوراً على المنصة');
+      showToast('ok', `تم الحفظ محلياً فقط — اربط حساب المسؤول (${BOOTSTRAP_ADMIN_EMAIL}) لرفعه إلى السحابة`);
     } catch {
       showToast('err', 'حدث خطأ أثناء الحفظ');
     } finally {
@@ -782,13 +791,21 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
 
   const handleCloudGoogleSignIn = async () => {
     setCloudError(null);
+    setCloudDiagnostic(null);
     try {
       const user = await signInWithGoogleAccount();
       setFbUser(user);
       if (isVerifiedAdminUser(user)) {
-        showToast('ok', 'تم ربط حساب المسؤول بقاعدة البيانات السحابية بنجاح');
+        const check = await verifyCloudAdminAccess();
+        setCloudDiagnostic(check.messageAr);
+        if (check.ok) {
+          showToast('ok', `تم التحقق وربط حساب المسؤول (${BOOTSTRAP_ADMIN_EMAIL}) بنجاح`);
+        } else {
+          setCloudError(check.messageAr);
+          showToast('err', check.messageAr);
+        }
       } else {
-        const msg = 'تم الدخول لكن هذا الحساب ليس مسؤول قاعدة البيانات المصرّح به';
+        const msg = `تم الدخول بحساب (${user.email || 'غير معروف'}) لكن الحساب المسؤول المعتمد هو (${BOOTSTRAP_ADMIN_EMAIL})`;
         setCloudError(msg);
         showToast('err', msg);
       }
@@ -799,20 +816,63 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
     }
   };
 
+  const handleVerifyCloudAccess = async () => {
+    setCheckingCloud(true);
+    setCloudError(null);
+    try {
+      const result = await verifyCloudAdminAccess();
+      setCloudDiagnostic(result.messageAr);
+      if (result.ok && result.isAuthorizedAdmin) {
+        showToast('ok', result.messageAr);
+      } else if (result.ok) {
+        showToast('ok', result.messageAr);
+      } else {
+        setCloudError(result.messageAr);
+        showToast('err', result.messageAr);
+      }
+    } catch (err) {
+      const msg = describeFirestoreErrorAr(err);
+      setCloudError(msg);
+      showToast('err', msg);
+    } finally {
+      setCheckingCloud(false);
+    }
+  };
+
   const handleCloudPushNow = async () => {
     if (!config) return;
     setSyncingCloud(true);
     setCloudError(null);
     try {
-      await saveSiteConfigToFirestore(config);
-      const [customCount, overrideCount] = await Promise.all([
-        syncAllCustomChannelsToFirestore(config.customChannels || []),
-        syncAllChannelOverridesToFirestore(config.channelOverrides || {}),
+      // 1. Always persist current UI edits to the local backend first so both stay identical
+      let latestConfig: AdminSiteConfig = config;
+      if (token) {
+        const res = await fetch('/api/admin/config', {
+          method: 'PUT',
+          headers: authHeaders(token),
+          body: JSON.stringify(config),
+        });
+        const data = (await res.json()) as { config?: AdminSiteConfig; error?: string };
+        if (!res.ok || !data.config) {
+          throw new Error(data.error || 'تعذر حفظ التعديلات على الخادم قبل الرفع للسحابة');
+        }
+        latestConfig = data.config;
+        setConfig(data.config);
+        onConfigUpdated(data.config);
+      }
+
+      // 2. Push siteConfig/main + mirror customChannels, channelOverrides, and extraServers (pruning deleted items)
+      await saveSiteConfigToFirestore(latestConfig);
+      const [customCount, overrideCount, extraCount] = await Promise.all([
+        syncAllCustomChannelsToFirestore(latestConfig.customChannels || [], true),
+        syncAllChannelOverridesToFirestore(latestConfig.channelOverrides || {}, true),
+        syncAllExtraServersToFirestore(latestConfig.extraServers || {}, true),
       ]);
       setLastCloudSyncAt(new Date().toISOString());
+      setCloudDiagnostic(`تم رفع ومزامنة كل الإعدادات بنجاح على قاعدة (${CLOUD_DATABASE_ID})`);
       showToast(
         'ok',
-        `تمت مزامنة الإعدادات (${customCount} قناة مخصصة · ${overrideCount} تخصيص قناة) مع قاعدة البيانات السحابية`
+        `تم الرفع للسحابة بالكامل (${customCount} قناة مخصصة · ${overrideCount} تخصيص · ${extraCount} مجموعة سيرفرات إضافية)`
       );
     } catch (err) {
       const msg = describeFirestoreErrorAr(err);
@@ -844,7 +904,7 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       setLastCloudSyncAt(new Date().toISOString());
       showToast(
         'ok',
-        `تم استيراد أحدث حالة من السحابة (${snapshot.customChannels.length} قناة مخصصة · ${Object.keys(snapshot.channelOverrides).length} تخصيص)`
+        `تم استيراد أحدث حالة من السحابة (${snapshot.customChannels.length} قناة مخصصة · ${Object.keys(snapshot.channelOverrides).length} تخصيص · ${Object.keys(snapshot.extraServers).length} سيرفرات إضافية)`
       );
     } catch (err) {
       const msg = describeFirestoreErrorAr(err);
@@ -896,14 +956,21 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
           await syncAllChannelOverridesToFirestore(data.config.channelOverrides);
           setLastCloudSyncAt(new Date().toISOString());
           setCloudError(null);
+          showToast(
+            'ok',
+            `تم فحص ${data.summary.totalEvaluated} قناة وضبط أفضل مشغل ومزامنتها سحابياً`
+          );
         } catch (err) {
-          setCloudError(describeFirestoreErrorAr(err));
+          const msg = describeFirestoreErrorAr(err);
+          setCloudError(msg);
+          showToast('err', `تم التحسين محلياً فقط — ${msg}`);
         }
+      } else {
+        showToast(
+          'ok',
+          `تم فحص ${data.summary.totalEvaluated} قناة وضبط أفضل مشغل محلياً (اربط حساب السحابة للرفع)`
+        );
       }
-      showToast(
-        'ok',
-        `تم فحص ${data.summary.totalEvaluated} قناة وضبط أفضل مشغل لكل قناة تلقائياً`
-      );
     } catch {
       showToast('err', 'حدث خطأ أثناء تشغيل سكريبت تحسين المشغلات');
     } finally {
@@ -1035,11 +1102,17 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
         if (isCloudAdmin) {
           try {
             await deleteChannelOverrideFromFirestore(channelId);
+            setLastCloudSyncAt(new Date().toISOString());
+            setCloudError(null);
+            showToast('ok', 'تمت إعادة القناة لإعداداتها الافتراضية ومزامنتها سحابياً');
           } catch (err) {
-            setCloudError(describeFirestoreErrorAr(err));
+            const msg = describeFirestoreErrorAr(err);
+            setCloudError(msg);
+            showToast('err', `تمت الإعادة محلياً فقط — ${msg}`);
           }
+        } else {
+          showToast('ok', 'تمت إعادة القناة محلياً فقط (اربط حساب السحابة للمزامنة)');
         }
-        showToast('ok', 'تمت إعادة القناة لإعداداتها الافتراضية');
         setEditingChannel(null);
       } else {
         showToast('err', data.error || 'لا توجد تعديلات مخصصة لإزالتها');
@@ -1161,14 +1234,19 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
         try {
           await saveCustomChannelToFirestore(data.channel);
           setLastCloudSyncAt(new Date().toISOString());
+          setCloudError(null);
+          showToast('ok', 'تمت إضافة القناة المخصصة ومزامنتها سحابياً بنجاح');
         } catch (err) {
-          setCloudError(describeFirestoreErrorAr(err));
+          const msg = describeFirestoreErrorAr(err);
+          setCloudError(msg);
+          showToast('err', `تمت الإضافة محلياً فقط — ${msg}`);
         }
+      } else {
+        showToast('ok', 'تمت إضافة القناة محلياً فقط (اربط حساب السحابة للرفع)');
       }
       setChName('');
       setChLogoUrl('');
       setChServerUrl('');
-      showToast('ok', 'تمت إضافة القناة المخصصة بنجاح');
     } catch {
       showToast('err', 'خطأ أثناء إضافة القناة');
     } finally {
@@ -1190,11 +1268,17 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
         if (isCloudAdmin) {
           try {
             await deleteCustomChannelFromFirestore(id);
+            setLastCloudSyncAt(new Date().toISOString());
+            setCloudError(null);
+            showToast('ok', 'تم حذف القناة المخصصة محلياً وسحابياً');
           } catch (err) {
-            setCloudError(describeFirestoreErrorAr(err));
+            const msg = describeFirestoreErrorAr(err);
+            setCloudError(msg);
+            showToast('err', `تم الحذف محلياً فقط — ${msg}`);
           }
+        } else {
+          showToast('ok', 'تم حذف القناة محلياً فقط (اربط حساب السحابة للمزامنة)');
         }
-        showToast('ok', 'تم حذف القناة المخصصة');
       }
     } catch {
       showToast('err', 'تعذر حذف القناة');
@@ -1209,6 +1293,7 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
     }
     setSaving(true);
     try {
+      const targetChannelId = extraChannelId.trim();
       const server: Partial<ExtraServerEntry> = {
         label: extraLabel.trim() || 'سيرفر احتياطي',
         url: extraUrl.trim(),
@@ -1218,7 +1303,7 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       const res = await fetch('/api/admin/extra-servers', {
         method: 'POST',
         headers: authHeaders(token),
-        body: JSON.stringify({ channelId: extraChannelId.trim(), server }),
+        body: JSON.stringify({ channelId: targetChannelId, server }),
       });
       const data = (await res.json()) as { config?: AdminSiteConfig; error?: string };
       if (!res.ok || !data.config) {
@@ -1228,7 +1313,21 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       setConfig(data.config);
       onConfigUpdated(data.config);
       setExtraUrl('');
-      showToast('ok', 'تمت إضافة السيرفر الإضافي للقناة');
+      if (isCloudAdmin) {
+        try {
+          const updatedList = data.config.extraServers?.[targetChannelId] || [];
+          await saveExtraServersForChannelToFirestore(targetChannelId, updatedList);
+          setLastCloudSyncAt(new Date().toISOString());
+          setCloudError(null);
+          showToast('ok', 'تمت إضافة السيرفر الإضافي ومزامنته سحابياً بنجاح');
+        } catch (err) {
+          const msg = describeFirestoreErrorAr(err);
+          setCloudError(msg);
+          showToast('err', `تمت الإضافة محلياً فقط — ${msg}`);
+        }
+      } else {
+        showToast('ok', 'تمت إضافة السيرفر محلياً فقط (اربط حساب السحابة للرفع)');
+      }
     } catch {
       showToast('err', 'تعذر إضافة السيرفر');
     } finally {
@@ -1250,7 +1349,25 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       if (res.ok && data.config) {
         setConfig(data.config);
         onConfigUpdated(data.config);
-        showToast('ok', 'تم حذف السيرفر الاحتياطي');
+        if (isCloudAdmin) {
+          try {
+            const remaining = data.config.extraServers?.[channelId] || [];
+            if (remaining.length > 0) {
+              await saveExtraServersForChannelToFirestore(channelId, remaining);
+            } else {
+              await deleteExtraServersForChannelFromFirestore(channelId);
+            }
+            setLastCloudSyncAt(new Date().toISOString());
+            setCloudError(null);
+            showToast('ok', 'تم حذف السيرفر الاحتياطي محلياً وسحابياً');
+          } catch (err) {
+            const msg = describeFirestoreErrorAr(err);
+            setCloudError(msg);
+            showToast('err', `تم الحذف محلياً فقط — ${msg}`);
+          }
+        } else {
+          showToast('ok', 'تم حذف السيرفر محلياً فقط (اربط حساب السحابة للمزامنة)');
+        }
       }
     } catch {
       showToast('err', 'تعذر حذف السيرفر');
@@ -1348,15 +1465,15 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
         showToast('err', data.error || 'تعذر رفع الشعار');
         return;
       }
-      setConfig({
-        ...config,
+      const logoPatch: Partial<PublicSiteConfig> = {
         watermarkUrl: data.url,
         watermarkEnabled: true,
         watermarkGlassBox: bgEnabled ? false : (config.watermarkGlassBox ?? true),
-      });
+      };
+      setConfig({ ...config, ...logoPatch });
       setBgSourceDataUrl(null);
       setBgResultDataUrl(null);
-      showToast('ok', 'تم رفع الشعار المفرّغ بنجاح — اضغط حفظ لتطبيقه على جميع المشغلات');
+      await handleSaveConfig(logoPatch);
     } catch {
       showToast('err', 'حدث خطأ أثناء رفع الصورة');
     } finally {
@@ -1678,6 +1795,53 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
 
       {/* Main Console Content */}
       <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-5xl w-full mx-auto space-y-6">
+        {/* Persistent Cloud Admin Bar visible across ALL tabs */}
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs ${
+            isCloudAdmin
+              ? 'border-emerald-400/25 bg-emerald-500/[0.08] text-emerald-100'
+              : 'border-amber-400/30 bg-amber-500/[0.08] text-amber-100'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Cloud className="h-4 w-4 shrink-0" />
+            <span className="truncate font-bold">
+              {isCloudAdmin
+                ? `السحابة متصلة · ${fbUser?.email}`
+                : fbUser
+                  ? `حساب غير مخوّل (${fbUser.email}) · المطلوب: ${BOOTSTRAP_ADMIN_EMAIL}`
+                  : `غير مرتبط بالسحابة · اربط ${BOOTSTRAP_ADMIN_EMAIL} لرفع كل حفظ تلقائياً`}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {isCloudAdmin ? (
+              <button
+                type="button"
+                disabled={syncingCloud}
+                onClick={() => void handleCloudPushNow()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-extrabold text-white hover:bg-emerald-500 disabled:opacity-60"
+              >
+                <Upload className={`h-3 w-3 ${syncingCloud ? 'animate-pulse' : ''}`} />
+                <span>{syncingCloud ? 'جارٍ الرفع...' : 'رفع الكل للسحابة'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleCloudGoogleSignIn()}
+                className="rounded-lg bg-amber-500 px-3 py-1.5 text-[11px] font-extrabold text-slate-950 hover:bg-amber-400"
+              >
+                ربط حساب المسؤول
+              </button>
+            )}
+          </div>
+        </div>
+
+        {cloudError && tab !== 'overview' && (
+          <div className="rounded-xl border border-rose-500/35 bg-rose-500/15 px-4 py-2.5 text-xs font-semibold text-rose-200">
+            {cloudError}
+          </div>
+        )}
+
         {notice && (
           <div
             className={`flex items-center gap-2 rounded-xl border px-4 py-3 text-xs font-bold ${
@@ -1785,10 +1949,13 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                     </h3>
                     <p className="text-xs text-slate-300 mt-0.5">
                       {isCloudAdmin
-                        ? `متصل بحساب المسؤول (${fbUser?.email}) · قنوات مخصصة: ${(config.customChannels || []).length} · تخصيصات قنوات: ${Object.keys(config.channelOverrides || {}).length}`
+                        ? `متصل بحساب المسؤول (${fbUser?.email}) · قنوات مخصصة: ${(config.customChannels || []).length} · تخصيصات: ${Object.keys(config.channelOverrides || {}).length} · سيرفرات إضافية: ${Object.keys(config.extraServers || {}).length}`
                         : fbUser
-                          ? `تم تسجيل الدخول بـ (${fbUser.email}) — غير مصرّح له بالكتابة على الإعدادات`
-                          : 'اربط حساب Google المسؤول لتفعيل المزامنة السحابية الكاملة لجميع القنوات والإعدادات والمشغلات'}
+                          ? `تم الدخول بـ (${fbUser.email}) — الحساب المعتمد للكتابة هو (${BOOTSTRAP_ADMIN_EMAIL})`
+                          : `اربط حساب Google المسؤول (${BOOTSTRAP_ADMIN_EMAIL}) لتفعيل المزامنة السحابية الكاملة`}
+                    </p>
+                    <p className="mt-1 font-mono-num text-[10px] text-slate-400" dir="ltr">
+                      Project: {CLOUD_PROJECT_ID} · DB: {CLOUD_DATABASE_ID}
                     </p>
                     {lastCloudSyncAt && (
                       <p className="mt-1 flex items-center gap-1 text-[11px] text-emerald-300/90">
@@ -1799,6 +1966,15 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={checkingCloud}
+                    onClick={() => void handleVerifyCloudAccess()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/8 px-3 py-2 text-xs font-bold text-slate-100 hover:bg-white/15 disabled:opacity-60"
+                  >
+                    <Shield className={`h-3.5 w-3.5 ${checkingCloud ? 'animate-pulse' : ''}`} />
+                    <span>{checkingCloud ? 'جارٍ الفحص...' : 'فحص الحساب السحابي'}</span>
+                  </button>
                   {!fbUser ? (
                     <button
                       type="button"
@@ -1842,6 +2018,11 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                   )}
                 </div>
               </div>
+              {cloudDiagnostic && !cloudError && (
+                <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+                  {cloudDiagnostic}
+                </div>
+              )}
               {cloudError && (
                 <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
                   {cloudError}

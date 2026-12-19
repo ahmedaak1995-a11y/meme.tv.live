@@ -17,7 +17,8 @@ service cloud.firestore {
     function isAdmin() {
       return isSignedIn() && (
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        (request.auth.token.email == 'ahmed.aak.1995@gmail.com' &&
+        (request.auth.token.email is string &&
+          request.auth.token.email.lower() == 'ahmed.aak.1995@gmail.com' &&
           request.auth.token.email_verified == true)
       );
     }
@@ -28,7 +29,7 @@ service cloud.firestore {
 
     function isSafeUrl(val, allowEmpty) {
       return val is string &&
-        val.size() <= 512 &&
+        val.size() <= 1024 &&
         (
           (allowEmpty && val.size() == 0) ||
           val.matches('^/[^/].*') ||
@@ -246,6 +247,28 @@ service cloud.firestore {
         isValidChannelOverrideId(channelId) &&
         request.resource.data.updatedAt == request.time &&
         isValidChannelOverride(request.resource.data, channelId);
+      allow delete: if isAdmin() && isValidChannelOverrideId(channelId);
+    }
+
+    function isValidExtraServerGroup(data, channelId) {
+      return data.keys().hasOnly(['channelId', 'servers', 'updatedAt', 'updatedBy']) &&
+        data.channelId == channelId &&
+        data.servers is list && data.servers.size() >= 1 && data.servers.size() <= 20 &&
+        data.updatedAt is timestamp &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    // Publicly readable admin-added backup servers per channel ID
+    match /extraServers/{channelId} {
+      allow get, list: if true;
+      allow create: if isAdmin() &&
+        isValidChannelOverrideId(channelId) &&
+        request.resource.data.updatedAt == request.time &&
+        isValidExtraServerGroup(request.resource.data, channelId);
+      allow update: if isAdmin() &&
+        isValidChannelOverrideId(channelId) &&
+        request.resource.data.updatedAt == request.time &&
+        isValidExtraServerGroup(request.resource.data, channelId);
       allow delete: if isAdmin() && isValidChannelOverrideId(channelId);
     }
 

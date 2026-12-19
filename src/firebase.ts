@@ -13,6 +13,7 @@ import {
   doc,
   getDocFromServer,
   getDocs,
+  getDocsFromServer,
   getFirestore,
   onSnapshot,
   serverTimestamp,
@@ -22,16 +23,25 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import type { BroadcastChannel, PlayerEngineId } from './types/broadcast';
-import type { ChannelOverrideEntry, CustomChannelEntry, PublicSiteConfig } from './types/config';
+import type {
+  ChannelOverrideEntry,
+  CustomChannelEntry,
+  ExtraServerEntry,
+  PublicSiteConfig,
+} from './types/config';
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 // Critical: always use the explicit named database ID provisioned for this applet
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
-
+export const CLOUD_PROJECT_ID = firebaseConfig.projectId;
+export const CLOUD_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
 export const BOOTSTRAP_ADMIN_EMAIL = 'ahmed.aak.1995@gmail.com';
+export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({
+  prompt: 'select_account',
+  login_hint: BOOTSTRAP_ADMIN_EMAIL,
+});
 
 export enum OperationType {
   CREATE = 'create',
@@ -134,6 +144,12 @@ export function isVerifiedAdminUser(user: User | null): boolean {
 
 export async function signInWithGoogleAccount(): Promise<User> {
   const cred = await signInWithPopup(auth, googleProvider);
+  try {
+    // Ensure email_verified and claims are freshly issued for Firestore rules
+    await cred.user.getIdToken(true);
+  } catch {
+    // Keep signed-in user even if refresh momentarily fails
+  }
   return cred.user;
 }
 
@@ -145,14 +161,116 @@ export function observeAuth(callback: (user: User | null) => void): Unsubscribe 
   return onAuthStateChanged(auth, callback);
 }
 
+export async function verifyCloudAdminAccess(): Promise<{
+  ok: boolean;
+  email: string | null;
+  emailVerified: boolean;
+  isAuthorizedAdmin: boolean;
+  projectId: string;
+  databaseId: string;
+  hasSiteConfigDoc: boolean;
+  messageAr: string;
+}> {
+  const user = auth.currentUser;
+  const email = user?.email ?? null;
+  const emailVerified = Boolean(user?.emailVerified);
+  const isAuthorizedAdmin = isVerifiedAdminUser(user);
+
+  if (user) {
+    try {
+      await user.getIdToken(true);
+    } catch {
+      // ignore transient token refresh failure
+    }
+  }
+
+  let hasSiteConfigDoc = false;
+  try {
+    const snap = await getDocFromServer(doc(db, 'siteConfig', 'main'));
+    hasSiteConfigDoc = snap.exists();
+  } catch (err) {
+    return {
+      ok: false,
+      email,
+      emailVerified,
+      isAuthorizedAdmin,
+      projectId: CLOUD_PROJECT_ID,
+      databaseId: CLOUD_DATABASE_ID,
+      hasSiteConfigDoc: false,
+      messageAr: describeFirestoreErrorAr(err),
+    };
+  }
+
+  if (!user) {
+    return {
+      ok: true,
+      email,
+      emailVerified,
+      isAuthorizedAdmin: false,
+      projectId: CLOUD_PROJECT_ID,
+      databaseId: CLOUD_DATABASE_ID,
+      hasSiteConfigDoc,
+      messageAr: `الاتصال بقاعدة السحابة يعمل — سجّل الدخول بحساب ${BOOTSTRAP_ADMIN_EMAIL} لتفعيل الرفع والحفظ`,
+    };
+  }
+  if (!isAuthorizedAdmin) {
+    return {
+      ok: false,
+      email,
+      emailVerified,
+      isAuthorizedAdmin: false,
+      projectId: CLOUD_PROJECT_ID,
+      databaseId: CLOUD_DATABASE_ID,
+      hasSiteConfigDoc,
+      messageAr: `الحساب الحالي (${email || 'غير معروف'}) ليس حساب المسؤول المعتمد (${BOOTSTRAP_ADMIN_EMAIL})`,
+    };
+  }
+  return {
+    ok: true,
+    email,
+    emailVerified,
+    isAuthorizedAdmin: true,
+    projectId: CLOUD_PROJECT_ID,
+    databaseId: CLOUD_DATABASE_ID,
+    hasSiteConfigDoc,
+    messageAr: `تم التحقق بنجاح: الحساب المسؤول (${email}) متصل ومخوّل بالكتابة على السحابة`,
+  };
+}
+
 function sanitizeUrlForFirestore(val: string | undefined): string {
   if (!val) return '';
   const trimmed = val.trim();
-  if (trimmed.length > 512) return '';
+  if (trimmed.length > 1024) return '';
   if (trimmed.startsWith('data:')) return '';
   if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
   if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) return trimmed;
   return '';
+}
+
+function sanitizeServerForFirestore(s: ExtraServerEntry, idx: number): Record<string, string> | null {
+  const cleanUrl = sanitizeUrlForFirestore(s.url);
+  if (!cleanUrl || cleanUrl.startsWith('/')) return null;
+  const entry: Record<string, string> = {
+    id: String(s.id || `srv_${idx + 1}`).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || `srv_${idx + 1}`,
+    label: String(s.label || `سيرفر ${idx + 1}`).trim().slice(0, 80) || `سيرفر ${idx + 1}`,
+    url: cleanUrl,
+    format: ['hls', 'dash', 'audio', 'iframe'].includes(s.format) ? s.format : 'hls',
+    qualityTag: String(s.qualityTag || 'HD').trim().toUpperCase().slice(0, 16) || 'HD',
+  };
+  if (s.referer && s.referer.trim()) {
+    const safeRef = sanitizeUrlForFirestore(s.referer);
+    if (safeRef) entry.referer = safeRef.slice(0, 300);
+  }
+  if (s.userAgent && s.userAgent.trim()) {
+    entry.userAgent = s.userAgent.trim().slice(0, 260);
+  }
+  if (s.kidHex && /^[a-fA-F0-9]{16,64}$/.test(s.kidHex.trim())) {
+    entry.kidHex = s.kidHex.trim().toLowerCase();
+  }
+  if (s.keyHex && /^[a-fA-F0-9]{16,64}$/.test(s.keyHex.trim())) {
+    entry.keyHex = s.keyHex.trim().toLowerCase();
+  }
+  return entry;
 }
 
 function clampNum(v: number | undefined, min: number, max: number, fallback: number): number {
@@ -454,22 +572,26 @@ export async function saveChannelOverrideToFirestore(
   const safeId = safeDocIdForOverride(override.channelId);
   if (safeId.length < 2) throw new Error('معرف القناة غير صالح');
 
+  const cleanName = override.name ? override.name.trim().slice(0, 120) : '';
+  const safeUrl = override.logoUrl !== undefined && override.logoUrl.trim()
+    ? sanitizeUrlForFirestore(override.logoUrl)
+    : '';
+  const eng = sanitizeEngine(override.preferredEngine);
+
+  // Avoid storing empty override documents
+  if (!cleanName && !safeUrl && !eng) {
+    await deleteChannelOverrideFromFirestore(safeId);
+    return;
+  }
+
   const payload: Record<string, unknown> = {
     channelId: safeId,
     updatedAt: serverTimestamp(),
     updatedBy: user.uid,
   };
-  if (override.name && override.name.trim()) {
-    payload.name = override.name.trim().slice(0, 120);
-  }
-  if (override.logoUrl !== undefined && override.logoUrl.trim()) {
-    const safeUrl = sanitizeUrlForFirestore(override.logoUrl);
-    if (safeUrl) payload.logoUrl = safeUrl;
-  }
-  const eng = sanitizeEngine(override.preferredEngine);
-  if (eng) {
-    payload.preferredEngine = eng;
-  }
+  if (cleanName) payload.name = cleanName;
+  if (safeUrl) payload.logoUrl = safeUrl;
+  if (eng) payload.preferredEngine = eng;
 
   const ref = doc(db, 'channelOverrides', safeId);
   try {
@@ -495,16 +617,20 @@ export async function deleteChannelOverrideFromFirestore(channelId: string): Pro
 
 /**
  * Push all channel overrides in batched writes (safe under Firestore's 500 ops/batch limit).
+ * When pruneRemoved is true, removes remote docs that no longer exist locally.
  */
 export async function syncAllChannelOverridesToFirestore(
-  overrides: Record<string, ChannelOverrideEntry>
+  overrides: Record<string, ChannelOverrideEntry>,
+  pruneRemoved = false
 ): Promise<number> {
   const user = auth.currentUser;
   if (!user) throw new Error('يجب تسجيل الدخول بحساب Google المسؤول للمزامنة السحابية');
   const entries = Object.values(overrides || {}).filter((o) => {
     const safeId = safeDocIdForOverride(o.channelId);
-    return safeId.length >= 2 && (o.name || o.logoUrl || o.preferredEngine);
+    const hasLogo = Boolean(o.logoUrl && sanitizeUrlForFirestore(o.logoUrl));
+    return safeId.length >= 2 && (Boolean(o.name?.trim()) || hasLogo || Boolean(sanitizeEngine(o.preferredEngine)));
   });
+  const keepIds = new Set(entries.map((o) => safeDocIdForOverride(o.channelId)));
 
   const CHUNK_SIZE = 400;
   for (let i = 0; i < entries.length; i += CHUNK_SIZE) {
@@ -532,6 +658,18 @@ export async function syncAllChannelOverridesToFirestore(
       throw err;
     }
   }
+
+  if (pruneRemoved) {
+    const existingSnap = await getDocsFromServer(collection(db, 'channelOverrides'));
+    const toDelete = existingSnap.docs.filter((d) => !keepIds.has(d.id));
+    for (let i = 0; i < toDelete.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      for (const d of toDelete.slice(i, i + CHUNK_SIZE)) {
+        batch.delete(d.ref);
+      }
+      await batch.commit();
+    }
+  }
   return entries.length;
 }
 
@@ -544,14 +682,11 @@ export async function saveCustomChannelToFirestore(channel: CustomChannelEntry):
   const safeId = String(channel.id || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
   if (safeId.length < 2) throw new Error('معرف القناة المخصصة غير صالح');
 
-  const cleanServers = (channel.servers || []).slice(0, 20).map((s, idx) => ({
-    id: String(s.id || `srv_${idx + 1}`).slice(0, 60),
-    label: String(s.label || `سيرفر ${idx + 1}`).slice(0, 80),
-    url: String(s.url || '').trim().slice(0, 1024),
-    format: ['hls', 'dash', 'audio', 'iframe'].includes(s.format) ? s.format : 'hls',
-    qualityTag: String(s.qualityTag || 'HD').slice(0, 16),
-  }));
-  if (cleanServers.length === 0) throw new Error('يجب أن تحتوي القناة على سيرفر واحد على الأقل');
+  const cleanServers = (channel.servers || [])
+    .slice(0, 20)
+    .map((s, idx) => sanitizeServerForFirestore(s, idx))
+    .filter((x): x is Record<string, string> => x !== null);
+  if (cleanServers.length === 0) throw new Error('يجب أن تحتوي القناة على سيرفر واحد صالح على الأقل');
 
   const payload = {
     id: safeId,
@@ -587,14 +722,124 @@ export async function deleteCustomChannelFromFirestore(channelId: string): Promi
 }
 
 export async function syncAllCustomChannelsToFirestore(
-  channels: CustomChannelEntry[]
+  channels: CustomChannelEntry[],
+  pruneRemoved = false
 ): Promise<number> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('يجب تسجيل الدخول بحساب Google المسؤول للمزامنة السحابية');
+  const keepIds = new Set<string>();
   let count = 0;
   for (const ch of channels || []) {
+    const safeId = String(ch.id || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+    if (safeId.length < 2) continue;
     await saveCustomChannelToFirestore(ch);
+    keepIds.add(safeId);
     count += 1;
   }
+  if (pruneRemoved) {
+    const existingSnap = await getDocsFromServer(collection(db, 'customChannels'));
+    const toDelete = existingSnap.docs.filter((d) => !keepIds.has(d.id));
+    for (let i = 0; i < toDelete.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const d of toDelete.slice(i, i + 400)) {
+        batch.delete(d.ref);
+      }
+      await batch.commit();
+    }
+  }
   return count;
+}
+
+/**
+ * Save / delete extra backup servers attached to a channel ID in Firestore /extraServers/{channelId}.
+ */
+export async function saveExtraServersForChannelToFirestore(
+  channelId: string,
+  servers: ExtraServerEntry[]
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('يجب تسجيل الدخول بحساب Google المسؤول للمزامنة السحابية');
+  const safeId = safeDocIdForOverride(channelId);
+  if (safeId.length < 2) throw new Error('معرف القناة غير صالح');
+
+  const cleanServers = (servers || [])
+    .slice(0, 20)
+    .map((s, idx) => sanitizeServerForFirestore(s, idx))
+    .filter((x): x is Record<string, string> => x !== null);
+
+  if (cleanServers.length === 0) {
+    await deleteExtraServersForChannelFromFirestore(safeId);
+    return;
+  }
+
+  try {
+    await setDoc(doc(db, 'extraServers', safeId), {
+      channelId: safeId,
+      servers: cleanServers,
+      updatedAt: serverTimestamp(),
+      updatedBy: user.uid,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `extraServers/${safeId}`);
+    throw err;
+  }
+}
+
+export async function deleteExtraServersForChannelFromFirestore(channelId: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('يجب تسجيل الدخول بحساب Google المسؤول للمزامنة السحابية');
+  const safeId = safeDocIdForOverride(channelId);
+  if (safeId.length < 2) return;
+  try {
+    await deleteDoc(doc(db, 'extraServers', safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `extraServers/${safeId}`);
+    throw err;
+  }
+}
+
+export async function syncAllExtraServersToFirestore(
+  extraServers: Record<string, ExtraServerEntry[]>,
+  pruneRemoved = false
+): Promise<number> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('يجب تسجيل الدخول بحساب Google المسؤول للمزامنة السحابية');
+  const entries = Object.entries(extraServers || {}).filter(([id, list]) => {
+    const safeId = safeDocIdForOverride(id);
+    return safeId.length >= 2 && Array.isArray(list) && list.length > 0;
+  });
+  const keepIds = new Set<string>();
+  let totalGroups = 0;
+
+  for (const [channelId, list] of entries) {
+    const safeId = safeDocIdForOverride(channelId);
+    const cleanServers = list
+      .slice(0, 20)
+      .map((s, idx) => sanitizeServerForFirestore(s, idx))
+      .filter((x): x is Record<string, string> => x !== null);
+    if (cleanServers.length === 0) continue;
+    await setDoc(doc(db, 'extraServers', safeId), {
+      channelId: safeId,
+      servers: cleanServers,
+      updatedAt: serverTimestamp(),
+      updatedBy: user.uid,
+    });
+    keepIds.add(safeId);
+    totalGroups += 1;
+  }
+
+  if (pruneRemoved) {
+    const existingSnap = await getDocsFromServer(collection(db, 'extraServers'));
+    const toDelete = existingSnap.docs.filter((d) => !keepIds.has(d.id));
+    for (let i = 0; i < toDelete.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const d of toDelete.slice(i, i + 400)) {
+        batch.delete(d.ref);
+      }
+      await batch.commit();
+    }
+  }
+  return totalGroups;
 }
 
 /**
@@ -634,19 +879,21 @@ export function subscribeCustomChannels(
 }
 
 /**
- * Pull full cloud state (siteConfig/main, customChannels, channelOverrides) from Firestore
- * so /meme can repair/hydrate local server state accurately.
+ * Pull full fresh cloud state (siteConfig/main, customChannels, channelOverrides, extraServers)
+ * directly from the Firestore server so /meme can hydrate local state accurately.
  */
 export async function pullFullCloudSnapshotFromFirestore(): Promise<{
   config: Partial<PublicSiteConfig> | null;
   customChannels: CustomChannelEntry[];
   channelOverrides: Record<string, ChannelOverrideEntry>;
+  extraServers: Record<string, ExtraServerEntry[]>;
 }> {
   try {
-    const [cfgSnap, customSnap, overrideSnap] = await Promise.all([
+    const [cfgSnap, customSnap, overrideSnap, extraSnap] = await Promise.all([
       getDocFromServer(doc(db, 'siteConfig', 'main')),
-      getDocs(collection(db, 'customChannels')),
-      getDocs(collection(db, 'channelOverrides')),
+      getDocsFromServer(collection(db, 'customChannels')),
+      getDocsFromServer(collection(db, 'channelOverrides')),
+      getDocsFromServer(collection(db, 'extraServers')),
     ]);
 
     let config: Partial<PublicSiteConfig> | null = null;
@@ -690,7 +937,19 @@ export async function pullFullCloudSnapshotFromFirestore(): Promise<{
       }
     });
 
-    return { config, customChannels, channelOverrides };
+    const extraServers: Record<string, ExtraServerEntry[]> = {};
+    extraSnap.docs.forEach((d) => {
+      const data = d.data() as Record<string, unknown>;
+      const channelId = typeof data.channelId === 'string' ? data.channelId : d.id;
+      const servers = Array.isArray(data.servers)
+        ? (data.servers as ExtraServerEntry[])
+        : [];
+      if (servers.length > 0) {
+        extraServers[channelId] = servers;
+      }
+    });
+
+    return { config, customChannels, channelOverrides, extraServers };
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, 'cloud-pull');
     throw err;

@@ -614,6 +614,7 @@ async function createApp() {
         config?: Partial<PublicSiteConfig>;
         customChannels?: CustomChannelEntry[];
         channelOverrides?: Record<string, ChannelOverrideEntry>;
+        extraServers?: Record<string, ExtraServerEntry[]>;
       };
       const prevFg = adminStore.getEffectiveFgCode();
       const prevInterval = adminStore.getPublicConfig().syncIntervalSeconds;
@@ -626,6 +627,10 @@ async function createApp() {
       }
       if (body.channelOverrides && typeof body.channelOverrides === 'object') {
         adminStore.replaceAllChannelOverrides(body.channelOverrides);
+      }
+      if (body.extraServers && typeof body.extraServers === 'object') {
+        adminStore.replaceAllExtraServers(body.extraServers);
+        dramaLiveService.clearCaches();
       }
 
       const updated = adminStore.getAdminConfig();
