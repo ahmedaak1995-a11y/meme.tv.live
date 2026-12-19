@@ -1,36 +1,21 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   ChevronLeft,
-  Flame,
   Layers,
   Play,
   Radio,
-  Sparkles,
   Star,
-  Trophy,
   Tv,
 } from 'lucide-react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { BroadcastChannel, BroadcastTopic } from '../types/broadcast';
 import type { PublicSiteConfig } from '../types/config';
 import { getAccentPalette, getSiteTemplate, type SiteTemplateDef } from '../utils/accentTheme';
-
-function updateSpotlightCoords(e: ReactPointerEvent<HTMLElement>) {
-  const el = e.currentTarget;
-  const clientX = e.clientX;
-  const clientY = e.clientY;
-  window.requestAnimationFrame(() => {
-    const rect = el.getBoundingClientRect();
-    el.style.setProperty('--mx', `${(clientX - rect.left).toFixed(1)}px`);
-    el.style.setProperty('--my', `${(clientY - rect.top).toFixed(1)}px`);
-  });
-}
+import { resetCardTilt, spawnCardClickRipple, updateCardTilt } from '../utils/cardEffects';
 
 interface AndroidTvHomeProps {
   siteConfig?: PublicSiteConfig;
   featuredChannel: BroadcastChannel | null;
   beinChannels: BroadcastChannel[];
-  matchChannels: BroadcastChannel[];
   featuredRowChannels: BroadcastChannel[];
   topics: BroadcastTopic[];
   favoriteIds: Set<string>;
@@ -39,31 +24,54 @@ interface AndroidTvHomeProps {
   onOpenServersForChannel: (channel: BroadcastChannel) => void;
   onSelectTopic: (topicId: string) => void;
   onToggleFavorite: (channelId: string) => void;
+  onPrefetchChannel?: (channel: BroadcastChannel) => void;
 }
 
 const HERO_BACKDROP = '/src/assets/images/memi_channels_poster_1797448220605.jpg';
 
-function LeanbackChannelTile({
+function CinemaChannelCard({
   channel,
   isFavorite,
-  accentBorder,
   template,
   onSelect,
   onToggleFavorite,
+  onPrefetch,
+  size = 'large',
+  eager = false,
 }: {
   channel: BroadcastChannel;
   isFavorite: boolean;
-  accentBorder: string;
   template: SiteTemplateDef;
   onSelect: (ch: BroadcastChannel) => void;
   onToggleFavorite: (id: string) => void;
+  onPrefetch?: (ch: BroadcastChannel) => void;
+  size?: 'large' | 'standard';
+  eager?: boolean;
 }) {
   const [imgFailed, setImgFailed] = useState(false);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+
+  const widthClasses =
+    size === 'large'
+      ? 'w-[242px] sm:w-[276px] lg:w-[304px]'
+      : 'w-[216px] sm:w-[248px] lg:w-[272px]';
+
+  const metaParts: string[] = [];
+  metaParts.push(channel.type === 'radio' ? 'إذاعة مباشرة' : 'بث مباشر');
+  if (channel.sources.length > 1) {
+    metaParts.push(`${channel.sources.length} سيرفرات`);
+  } else {
+    metaParts.push('تكيّف تلقائي');
+  }
 
   return (
     <div
-      onPointerMove={updateSpotlightCoords}
-      className={`ui-moment-card group relative w-[166px] sm:w-[196px] lg:w-[216px] shrink-0 snap-start overflow-hidden rounded-2xl border ${template.borderClass} ${template.cardBg} ${template.cardHoverBg} transition-all duration-200 hover:border-white/30 focus-within:${accentBorder} focus-within:ring-2 focus-within:ring-white/30`}
+      ref={cardRef}
+      onPointerEnter={() => onPrefetch?.(channel)}
+      onPointerMove={updateCardTilt}
+      onPointerLeave={resetCardTilt}
+      onPointerCancel={resetCardTilt}
+      className={`ui-moment-card group relative ${widthClasses} shrink-0 snap-start overflow-hidden rounded-2xl border ${template.borderClass} ${template.cardBg} ${template.cardHoverBg} hover:border-white/25 focus-within:border-white/40`}
     >
       <button
         type="button"
@@ -72,65 +80,60 @@ function LeanbackChannelTile({
           e.stopPropagation();
           onToggleFavorite(channel.id);
         }}
-        className={`absolute top-1.5 left-1.5 z-10 flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
+        className={`absolute top-2.5 left-2.5 z-10 flex h-9 w-9 items-center justify-center rounded-full backdrop-blur-md transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-white/50 ${
           isFavorite
-            ? 'bg-black/60 text-amber-400'
-            : 'bg-black/35 text-slate-300 opacity-75 hover:opacity-100 hover:text-white'
+            ? 'bg-black/65 text-amber-300 opacity-100'
+            : 'bg-black/40 text-slate-200 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-white'
         }`}
       >
-        <Star className={`h-3.5 w-3.5 ${isFavorite ? 'fill-amber-400' : ''}`} />
+        <Star className={`h-4 w-4 ${isFavorite ? 'fill-amber-300' : ''}`} />
       </button>
 
       <button
         type="button"
         data-tv-card="true"
-        onClick={() => onSelect(channel)}
+        onFocus={() => onPrefetch?.(channel)}
+        onClick={(e) => {
+          spawnCardClickRipple(cardRef.current, e);
+          onSelect(channel);
+        }}
         className="flex w-full flex-col text-right focus:outline-none"
       >
-        <div className="relative flex aspect-[16/9] w-full items-center justify-center bg-gradient-to-br from-[#1A1D30] via-[#121422] to-[#0B0C16] p-4">
+        <div className="relative flex aspect-[16/9] w-full items-center justify-center overflow-hidden bg-gradient-to-br from-[#1A1F2C] via-[#10131C] to-[#080A0F] p-6">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_40%,rgba(255,255,255,0.06),transparent_62%)]"
+          />
+
           {channel.logoUrl && !imgFailed ? (
             <img
               src={channel.logoUrl}
               alt={channel.name}
-              loading="lazy"
+              loading={eager ? 'eager' : 'lazy'}
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
-              className="max-h-14 sm:max-h-16 max-w-[74%] object-contain transition-transform duration-200 group-hover:scale-105"
+              className="ui-moment-depth relative z-[1] max-h-[76px] sm:max-h-[86px] max-w-[74%] object-contain drop-shadow-[0_10px_24px_rgba(0,0,0,0.65)]"
             />
           ) : channel.type === 'radio' ? (
-            <Radio className="h-8 w-8 text-slate-400" />
+            <Radio className="ui-moment-depth h-10 w-10 text-slate-400" />
           ) : (
-            <Tv className="h-8 w-8 text-slate-500" />
+            <Tv className="ui-moment-depth h-10 w-10 text-slate-500" />
           )}
 
           <span
             aria-hidden="true"
-            className="absolute top-2 right-2 flex items-center gap-1 rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] font-bold text-white"
+            className="absolute bottom-3 right-3 z-[2] flex h-10 w-10 items-center justify-center rounded-full bg-white text-[#06070A] shadow-xl opacity-0 scale-90 transition-all duration-200 group-hover:opacity-100 group-hover:scale-100 group-focus-within:opacity-100 group-focus-within:scale-100"
           >
-            <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
-            مباشر
-          </span>
-
-          {channel.sources.length > 1 && (
-            <span className="absolute bottom-2 left-2 rounded-md bg-black/65 px-1.5 py-0.5 font-mono-num text-[10px] font-bold text-emerald-300">
-              {channel.sources.length} سيرفرات
-            </span>
-          )}
-
-          <span
-            aria-hidden="true"
-            className="absolute bottom-2 right-2 flex h-7 w-7 items-center justify-center rounded-lg bg-white/15 text-white opacity-0 backdrop-blur-sm transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
-          >
-            <Play className="h-3.5 w-3.5 fill-white" />
+            <Play className="h-4 w-4 fill-[#06070A]" />
           </span>
         </div>
 
-        <div className="px-3 py-2.5">
-          <h3 className="truncate text-xs sm:text-sm font-bold text-slate-100">
+        <div className="border-t border-white/[0.06] px-4 py-3.5">
+          <h3 className="truncate font-display text-sm sm:text-[15px] font-bold tracking-tight text-white">
             {channel.name}
           </h3>
-          <p className="mt-0.5 truncate text-[11px] text-slate-400">
-            {channel.type === 'radio' ? 'إذاعة مباشرة' : 'بث مباشر · جودة متكيّفة'}
+          <p className="mt-1 truncate text-xs text-slate-400">
+            {metaParts.join(' · ')}
           </p>
         </div>
       </button>
@@ -138,36 +141,70 @@ function LeanbackChannelTile({
   );
 }
 
+function CinemaTopicCard({
+  topic,
+  template,
+  accentText,
+  onSelectTopic,
+}: {
+  topic: BroadcastTopic;
+  template: SiteTemplateDef;
+  accentText: string;
+  onSelectTopic: (id: string) => void;
+}) {
+  const cardRef = useRef<HTMLButtonElement | null>(null);
+  return (
+    <button
+      ref={cardRef}
+      type="button"
+      data-tv-card="true"
+      onPointerMove={updateCardTilt}
+      onPointerLeave={resetCardTilt}
+      onPointerCancel={resetCardTilt}
+      onClick={(e) => {
+        spawnCardClickRipple(cardRef.current, e);
+        onSelectTopic(topic.id);
+      }}
+      className={`ui-moment-card flex h-24 w-[210px] sm:w-[238px] shrink-0 snap-start items-center justify-between gap-4 overflow-hidden rounded-2xl border ${template.borderClass} ${template.cardBg} ${template.cardHoverBg} px-5 text-right hover:border-white/25 focus:outline-none focus-visible:border-white/40`}
+    >
+      <div className="ui-moment-depth min-w-0 space-y-1">
+        <span className="block truncate font-display text-sm sm:text-base font-bold text-white">
+          {topic.name}
+        </span>
+        <span className="block text-[11px] text-slate-400">استعراض الباقة</span>
+      </div>
+      <ChevronLeft className={`ui-moment-depth h-5 w-5 shrink-0 ${accentText}`} />
+    </button>
+  );
+}
+
 function SwimlaneHeader({
   title,
-  icon,
   count,
   onViewAll,
 }: {
   title: string;
-  icon: React.ReactNode;
   count?: number;
   onViewAll?: () => void;
 }) {
   return (
-    <div className="flex items-center justify-between gap-2 px-4 sm:px-0">
-      <div className="flex items-center gap-2 min-w-0">
-        {icon}
-        <h2 className="font-display text-base sm:text-lg font-extrabold text-white truncate">
+    <div className="flex items-end justify-between gap-4 px-5 sm:px-0">
+      <div className="flex items-baseline gap-2.5 min-w-0">
+        <h2 className="font-display text-lg sm:text-2xl font-extrabold tracking-tight text-white truncate">
           {title}
         </h2>
         {typeof count === 'number' && count > 0 && (
-          <span className="font-mono-num text-xs text-slate-400">· {count}</span>
+          <span className="font-mono-num text-xs text-slate-500">· {count}</span>
         )}
       </div>
       {onViewAll && (
         <button
           type="button"
           onClick={onViewAll}
-          className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold text-slate-300 hover:bg-white/8 hover:text-white transition-colors"
+          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs sm:text-sm font-semibold text-slate-300 hover:text-white transition-colors"
         >
           <span>عرض الكل</span>
-          <ChevronLeft className="h-3.5 w-3.5" />
+          <ChevronLeft className="h-4 w-4" />
         </button>
       )}
     </div>
@@ -178,7 +215,6 @@ export function AndroidTvHome({
   siteConfig,
   featuredChannel,
   beinChannels,
-  matchChannels,
   featuredRowChannels,
   topics,
   favoriteIds,
@@ -187,8 +223,10 @@ export function AndroidTvHome({
   onOpenServersForChannel,
   onSelectTopic,
   onToggleFavorite,
+  onPrefetchChannel,
 }: AndroidTvHomeProps) {
   const [heroLogoFailed, setHeroLogoFailed] = useState(false);
+  const [heroLogoLoaded, setHeroLogoLoaded] = useState(false);
   const [heroBgFailed, setHeroBgFailed] = useState(false);
 
   const accent = getAccentPalette(siteConfig?.accentPreset);
@@ -198,71 +236,82 @@ export function AndroidTvHome({
     featuredChannel?.name || siteConfig?.heroTitle || 'بث مباشر بلا انقطاع';
   const heroSubtitle =
     siteConfig?.heroSubtitle ||
-    'تغطية شاملة لقنوات beIN Sports وكافة الباقات مع تكيّف تلقائي للجودة.';
+    'تجربة مشاهدة سينمائية هادئة وسريعة مع ترتيب تلقائي لأسرع سيرفر وانتقال صامت عند التوقف.';
+
+  const heroMetaParts = [
+    siteConfig?.siteName || 'ميمي',
+    siteConfig?.siteBrandTag || 'MEMI TV',
+    'بث مباشر · جودة متكيّفة',
+  ];
 
   return (
-    <div className="space-y-7 pb-6">
-      {/* Full-Bleed Android TV Hero Spotlight Banner */}
-      <section className={`ui-moment-enter relative overflow-hidden sm:rounded-3xl border-b sm:border ${template.borderClass} ${template.cardBg} min-h-[300px] sm:min-h-[360px] lg:min-h-[410px] flex items-end shadow-2xl shadow-black/60`}>
+    <div className="space-y-10 pb-10">
+      {/* Luxury Dark Cinema Hero Spotlight (TOD / Apple TV-inspired) */}
+      <section className={`ui-moment-enter relative overflow-hidden sm:rounded-[28px] border-b sm:border ${template.borderClass} bg-[#06070A] min-h-[340px] sm:min-h-[420px] lg:min-h-[470px] flex items-end`}>
         {!heroBgFailed && (
           <img
             src={backdropUrl}
             alt=""
             referrerPolicy="no-referrer"
             onError={() => setHeroBgFailed(true)}
-            className="absolute inset-0 h-full w-full object-cover object-center opacity-55"
+            className="absolute inset-0 h-full w-full object-cover object-center opacity-50 scale-[1.01]"
           />
         )}
 
-        {/* Cinematic Android TV gradient scrims */}
+        {/* Measured cinema gradient scrims — calm, legible, high contrast */}
         <div
           aria-hidden="true"
-          className={`absolute inset-0 bg-gradient-to-t ${template.heroScrim}`}
+          className="absolute inset-0 bg-gradient-to-t from-[#06070A] via-[#06070A]/65 to-[#06070A]/20"
         />
         <div
           aria-hidden="true"
-          className={`absolute inset-0 bg-gradient-to-l ${template.heroScrim}`}
+          className="absolute inset-0 bg-gradient-to-l from-[#06070A] via-[#06070A]/75 to-transparent"
         />
 
-        {/* Hero Brand Mark Badge (Top-Left RTL away from nav) */}
         {featuredChannel?.logoUrl && !heroLogoFailed && (
-          <div className="hidden sm:flex absolute top-6 left-6 z-10 h-20 w-28 lg:h-24 lg:w-36 items-center justify-center rounded-2xl border border-white/15 bg-black/45 p-3 backdrop-blur-md">
+          <div
+            className={`hidden md:flex absolute top-8 left-8 z-10 h-20 w-36 items-center justify-center rounded-2xl border border-white/10 bg-black/35 p-4 backdrop-blur-md transition-opacity duration-300 ${
+              heroLogoLoaded ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            }`}
+          >
             <img
               src={featuredChannel.logoUrl}
               alt={featuredChannel.name}
               referrerPolicy="no-referrer"
+              onLoad={() => setHeroLogoLoaded(true)}
               onError={() => setHeroLogoFailed(true)}
               className="max-h-full max-w-full object-contain"
             />
           </div>
         )}
 
-        <div className="relative z-10 w-full max-w-2xl px-5 py-7 sm:px-8 sm:py-10 lg:px-10">
-          <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-white/15 bg-black/45 px-3 py-1 text-[11px] font-bold text-white backdrop-blur-sm">
-            <span className="h-2 w-2 rounded-full bg-rose-500 animate-pulse" />
-            <span>
-              {siteConfig?.siteName || 'ميمي'} {siteConfig?.siteBrandTag || 'MEMI TV'} · مباشر
-            </span>
-          </div>
+        <div className="relative z-10 w-full max-w-2xl px-5 py-8 sm:px-10 sm:py-12 lg:px-12">
+          <p className="mb-3 text-xs sm:text-sm font-medium tracking-wide text-slate-300">
+            {heroMetaParts.join(' · ')}
+          </p>
 
-          <h1 className="font-display text-2xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-white leading-tight">
+          <h1 className="font-display text-3xl sm:text-5xl lg:text-[54px] font-extrabold tracking-tight text-white leading-[1.12]">
             {heroTitle}
           </h1>
 
-          <p className="mt-2.5 max-w-xl text-xs sm:text-sm lg:text-base text-slate-200/90 leading-relaxed line-clamp-2">
+          <p className="mt-3.5 max-w-xl text-sm sm:text-base text-slate-300 leading-relaxed line-clamp-2">
             {heroSubtitle}
           </p>
 
-          <div className="mt-5 flex flex-wrap items-center gap-2.5 sm:gap-3">
+          <div className="mt-7 flex flex-wrap items-center gap-3">
             <button
               type="button"
+              onPointerEnter={() => {
+                const target = featuredChannel || beinChannels[0];
+                if (target) onPrefetchChannel?.(target);
+              }}
               onClick={() => {
                 if (featuredChannel) onWatchChannel(featuredChannel);
                 else if (beinChannels[0]) onWatchChannel(beinChannels[0]);
               }}
-              className={`ui-moment-btn inline-flex min-h-[46px] items-center gap-2 rounded-xl ${accent.solidBg} ${accent.solidHover} px-6 py-2.5 text-sm font-extrabold text-white shadow-lg shadow-black/60 focus:outline-none focus-visible:ring-2 ${accent.ring}`}
+              className="ui-moment-btn inline-flex min-h-[48px] items-center gap-2.5 rounded-xl bg-white px-7 py-3 text-sm font-extrabold text-[#06070A] shadow-xl shadow-black/50 transition-transform hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
             >
-              <Play className="h-4 w-4 fill-white" />
+              <Play className="h-4 w-4 fill-[#06070A]" />
               <span>شاهد الآن</span>
             </button>
 
@@ -272,125 +321,90 @@ export function AndroidTvHome({
                 const target = featuredChannel || beinChannels[0];
                 if (target) onOpenServersForChannel(target);
               }}
-              className="ui-moment-btn inline-flex min-h-[46px] items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-5 py-2.5 text-sm font-bold text-white backdrop-blur-md transition-colors hover:bg-white/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+              className="ui-moment-btn inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-white/18 bg-white/[0.08] px-5 py-3 text-sm font-bold text-white backdrop-blur-md transition-colors hover:bg-white/[0.14] focus:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
             >
               <Layers className="h-4 w-4" />
-              <span>تغيير السيرفر</span>
+              <span>السيرفرات</span>
             </button>
           </div>
         </div>
       </section>
 
-      {/* Swimlane 1: beIN Sports Live */}
-      <section className="ui-moment-enter space-y-3" style={{ animationDelay: '70ms' }}>
+      {/* Clean Horizontal Row 1: beIN Sports (Larger Cinema Cards) */}
+      <section className="ui-moment-enter space-y-4" style={{ animationDelay: '60ms' }}>
         <SwimlaneHeader
-          title="beIN Sports المباشرة"
-          icon={<Trophy className={`h-5 w-5 ${accent.text}`} />}
+          title="قنوات beIN Sports المباشرة"
           count={beinChannels.length}
           onViewAll={() => onSelectTopic('bein_sport')}
         />
         {loading && beinChannels.length === 0 ? (
-          <div className="flex gap-3 overflow-x-auto px-4 sm:px-0 scrollbar-none">
-            {Array.from({ length: 6 }).map((_, i) => (
+          <div className="flex gap-4 overflow-x-auto px-5 sm:px-0 scrollbar-none">
+            {Array.from({ length: 5 }).map((_, i) => (
               <div
                 key={i}
-                className="h-40 w-[180px] sm:w-[200px] shrink-0 animate-pulse rounded-2xl bg-[#111321]"
+                className="h-[228px] w-[242px] sm:w-[276px] lg:w-[304px] shrink-0 animate-pulse rounded-2xl bg-[#10131C]"
               />
             ))}
           </div>
         ) : (
-          <div className="flex gap-3 overflow-x-auto px-4 sm:px-0 pb-1 snap-x scrollbar-none">
-            {beinChannels.map((ch) => (
-              <LeanbackChannelTile
+          <div className="flex gap-4 overflow-x-auto px-5 sm:px-0 pb-2 snap-x scrollbar-none">
+            {beinChannels.map((ch, idx) => (
+              <CinemaChannelCard
                 key={`bein_${ch.id}`}
                 channel={ch}
                 isFavorite={favoriteIds.has(ch.id)}
-                accentBorder={accent.border}
                 template={template}
+                size="large"
+                eager={idx < 6}
                 onSelect={onWatchChannel}
                 onToggleFavorite={onToggleFavorite}
+                onPrefetch={onPrefetchChannel}
               />
             ))}
           </div>
         )}
       </section>
 
-      {/* Swimlane 2: Live Matches (if populated) */}
-      {matchChannels.length > 0 && (
-        <section className="ui-moment-enter space-y-3" style={{ animationDelay: '130ms' }}>
-          <SwimlaneHeader
-            title="مباريات مباشرة الآن"
-            icon={<Flame className="h-5 w-5 text-rose-400" />}
-            count={matchChannels.length}
-            onViewAll={() => onSelectTopic('live_matches')}
-          />
-          <div className="flex gap-3 overflow-x-auto px-4 sm:px-0 pb-1 snap-x scrollbar-none">
-            {matchChannels.map((ch) => (
-              <LeanbackChannelTile
-                key={`match_${ch.id}`}
-                channel={ch}
-                isFavorite={favoriteIds.has(ch.id)}
-                accentBorder={accent.border}
-                template={template}
-                onSelect={onWatchChannel}
-                onToggleFavorite={onToggleFavorite}
-              />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Swimlane 3: Featured & Custom Channels */}
+      {/* Clean Horizontal Row 2: Featured & Selected Channels */}
       {featuredRowChannels.length > 0 && (
-        <section className="ui-moment-enter space-y-3" style={{ animationDelay: '180ms' }}>
+        <section className="ui-moment-enter space-y-4" style={{ animationDelay: '120ms' }}>
           <SwimlaneHeader
-            title="قنوات مميزة ومختارة"
-            icon={<Sparkles className="h-5 w-5 text-amber-400" />}
+            title="مختارات البث المباشر"
             count={featuredRowChannels.length}
           />
-          <div className="flex gap-3 overflow-x-auto px-4 sm:px-0 pb-1 snap-x scrollbar-none">
+          <div className="flex gap-4 overflow-x-auto px-5 sm:px-0 pb-2 snap-x scrollbar-none">
             {featuredRowChannels.map((ch) => (
-              <LeanbackChannelTile
+              <CinemaChannelCard
                 key={`feat_${ch.id}`}
                 channel={ch}
                 isFavorite={favoriteIds.has(ch.id)}
-                accentBorder={accent.border}
                 template={template}
+                size="standard"
                 onSelect={onWatchChannel}
                 onToggleFavorite={onToggleFavorite}
+                onPrefetch={onPrefetchChannel}
               />
             ))}
           </div>
         </section>
       )}
 
-      {/* Swimlane 4: Browse Bouquets Tiles */}
+      {/* Clean Horizontal Row 3: Bouquets & Categories */}
       {topics.length > 0 && (
-        <section className="ui-moment-enter space-y-3" style={{ animationDelay: '220ms' }}>
+        <section className="ui-moment-enter space-y-4" style={{ animationDelay: '180ms' }}>
           <SwimlaneHeader
             title="الباقات والأقسام"
-            icon={<Tv className={`h-5 w-5 ${accent.text}`} />}
             count={topics.length}
           />
-          <div className="flex gap-3 overflow-x-auto px-4 sm:px-0 pb-1 snap-x scrollbar-none">
+          <div className="flex gap-4 overflow-x-auto px-5 sm:px-0 pb-2 snap-x scrollbar-none">
             {topics.slice(0, 18).map((topic) => (
-              <button
+              <CinemaTopicCard
                 key={`tile_${topic.id}`}
-                type="button"
-                data-tv-card="true"
-                onPointerMove={updateSpotlightCoords}
-                onClick={() => onSelectTopic(topic.id)}
-                className={`ui-moment-card flex h-20 w-44 sm:w-48 shrink-0 snap-start items-center justify-between gap-3 rounded-2xl border ${template.borderClass} ${template.cardBg} ${template.cardHoverBg} px-4 text-right hover:border-white/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40`}
-              >
-                <span className="line-clamp-2 text-xs sm:text-sm font-extrabold text-white">
-                  {topic.name}
-                </span>
-                {topic.id === 'bein_sport' || topic.id === 'live_matches' ? (
-                  <Trophy className={`h-6 w-6 shrink-0 ${accent.text}`} />
-                ) : (
-                  <Tv className="h-6 w-6 shrink-0 text-slate-400" />
-                )}
-              </button>
+                topic={topic}
+                template={template}
+                accentText={accent.text}
+                onSelectTopic={onSelectTopic}
+              />
             ))}
           </div>
         </section>

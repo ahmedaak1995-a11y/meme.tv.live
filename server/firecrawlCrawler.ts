@@ -4,6 +4,7 @@ import type { CrawlerSnapshot } from '../src/types/config.ts';
 import type { BroadcastChannel, StreamSource } from '../src/types/broadcast.ts';
 import { adminStore } from './adminStore.ts';
 import { dramaLiveService, extractAllEmbedStreamCandidates } from './dramaliveService.ts';
+import { fastStreamScanner } from './fastStreamScanner.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'server', 'data');
 const SNAPSHOT_FILE = path.resolve(DATA_DIR, 'crawler-snapshot.json');
@@ -11,7 +12,6 @@ const SNAPSHOT_FILE = path.resolve(DATA_DIR, 'crawler-snapshot.json');
 const PRIORITY_CRAWL_TOPICS = [
   'bein_sport',
   'bein_entir',
-  'live_matches',
   'arabic_sport',
   'hot_now',
 ];
@@ -165,6 +165,10 @@ class SilentFirecrawlCrawler {
     return this.streamsIndex.get(channelId);
   }
 
+  getAllIndexedStreams(): Array<[string, StreamSource[]]> {
+    return Array.from(this.streamsIndex.entries());
+  }
+
   recordFirecrawlHit(): void {
     this.snapshot.firecrawlHits += 1;
   }
@@ -240,7 +244,8 @@ class SilentFirecrawlCrawler {
       let totalServers = 0;
       let verifiedServers = 0;
 
-      const batchSize = 4;
+      const batchSize = 8;
+      const fastScanEnabled = cfg.fastScanEnabled ?? true;
       for (let i = 0; i < crawlList.length; i += batchSize) {
         const batch = crawlList.slice(i, i + batchSize);
         await Promise.all(
@@ -248,10 +253,13 @@ class SilentFirecrawlCrawler {
             try {
               const res = await dramaLiveService.getChannelStreams(ch.id, ch.type, fgCode, 'ar', force);
               if (res.sources.length > 0) {
-                this.streamsIndex.set(ch.id, res.sources);
+                const ranked = fastScanEnabled
+                  ? await fastStreamScanner.probeAndCache(ch.id, res.sources, 820)
+                  : res.sources;
+                this.streamsIndex.set(ch.id, ranked);
                 resolvedChannels += 1;
-                totalServers += res.sources.length;
-                verifiedServers += res.sources.filter((s) => s.status === 'verified').length;
+                totalServers += ranked.length;
+                verifiedServers += ranked.filter((s) => s.status === 'verified' || s.probeHealthy).length;
               }
             } catch {
               this.snapshot.errorsCount += 1;

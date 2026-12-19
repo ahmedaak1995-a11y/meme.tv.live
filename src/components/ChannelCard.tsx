@@ -1,6 +1,7 @@
-import { useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useRef, useState } from 'react';
 import { Play, Radio, Star, Tv } from 'lucide-react';
 import type { BroadcastChannel } from '../types/broadcast';
+import { resetCardTilt, spawnCardClickRipple, updateCardTilt } from '../utils/cardEffects';
 
 interface ChannelCardProps {
   channel: BroadcastChannel;
@@ -9,6 +10,7 @@ interface ChannelCardProps {
   channelNumber?: number;
   onSelect: (channel: BroadcastChannel) => void;
   onToggleFavorite: (channelId: string) => void;
+  onPrefetch?: (channel: BroadcastChannel) => void;
 }
 
 export function ChannelCard({
@@ -18,31 +20,22 @@ export function ChannelCard({
   channelNumber,
   onSelect,
   onToggleFavorite,
+  onPrefetch,
 }: ChannelCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
-
-  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const el = e.currentTarget;
-    const clientX = e.clientX;
-    const clientY = e.clientY;
-    window.requestAnimationFrame(() => {
-      const rect = el.getBoundingClientRect();
-      el.style.setProperty('--mx', `${(clientX - rect.left).toFixed(1)}px`);
-      el.style.setProperty('--my', `${(clientY - rect.top).toFixed(1)}px`);
-    });
-  };
+  const cardRef = useRef<HTMLDivElement | null>(null);
 
   return (
     <div
-      onPointerMove={handlePointerMove}
-      onPointerLeave={(e) => {
-        e.currentTarget.style.setProperty('--mx', '50%');
-        e.currentTarget.style.setProperty('--my', '35%');
-      }}
-      className={`ui-moment-card group relative flex flex-col overflow-hidden rounded-2xl border ${
+      ref={cardRef}
+      onPointerEnter={() => onPrefetch?.(channel)}
+      onPointerMove={updateCardTilt}
+      onPointerLeave={resetCardTilt}
+      onPointerCancel={resetCardTilt}
+      className={`ui-moment-card group relative flex flex-col overflow-hidden rounded-2xl border transition-colors ${
         isActive
-          ? 'border-violet-400 bg-[#1B1D33] ring-2 ring-violet-400/70 shadow-lg shadow-violet-950/50'
-          : 'border-white/8 bg-[#121320] hover:border-white/25 hover:bg-[#181A2C] focus-within:border-violet-400 focus-within:ring-2 focus-within:ring-violet-400/80'
+          ? 'border-white/35 bg-[#161923] shadow-2xl shadow-black/70'
+          : 'border-white/[0.08] bg-[#0D1017] hover:border-white/22 hover:bg-[#131722] focus-within:border-white/35'
       }`}
     >
       <button
@@ -52,26 +45,30 @@ export function ChannelCard({
           e.stopPropagation();
           onToggleFavorite(channel.id);
         }}
-        className={`absolute top-1 left-1 z-10 flex h-11 w-11 items-center justify-center rounded-xl transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+        className={`absolute top-2 left-2 z-10 flex h-9 w-9 items-center justify-center rounded-full backdrop-blur-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white/50 ${
           isFavorite
-            ? 'text-amber-400 bg-black/45'
-            : 'text-slate-400 opacity-80 hover:text-white group-hover:opacity-100'
+            ? 'text-amber-300 bg-black/60'
+            : 'text-slate-300/80 bg-black/35 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-white'
         }`}
       >
-        <Star className={`h-4 w-4 ${isFavorite ? 'fill-amber-400' : ''}`} />
+        <Star className={`h-4 w-4 ${isFavorite ? 'fill-amber-300' : ''}`} />
       </button>
 
       <button
         type="button"
         data-tv-card="true"
-        onClick={() => onSelect(channel)}
-        className="flex flex-1 flex-col text-right rounded-2xl focus:outline-none focus-visible:bg-[#1F213A]"
+        onFocus={() => onPrefetch?.(channel)}
+        onClick={(e) => {
+          spawnCardClickRipple(cardRef.current, e);
+          onSelect(channel);
+        }}
+        className="flex flex-1 flex-col text-right rounded-2xl focus:outline-none"
       >
-        <div className="relative flex aspect-[16/10] w-full items-center justify-center bg-gradient-to-b from-[#181A2C] to-[#0E0F19] p-4">
+        <div className="relative flex aspect-[16/9] w-full items-center justify-center bg-gradient-to-b from-[#171B26] via-[#0F121A] to-[#0A0C12] p-5">
           {typeof channelNumber === 'number' && (
             <span
               aria-hidden="true"
-              className="absolute top-2.5 right-2.5 font-mono-num text-[11px] font-medium text-slate-400/80"
+              className="absolute top-3 right-3 font-mono-num text-[11px] font-medium text-slate-400/75"
             >
               {String(channelNumber).padStart(2, '0')}
             </span>
@@ -84,29 +81,31 @@ export function ChannelCard({
               loading="lazy"
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
-              className="max-h-14 sm:max-h-16 max-w-[72%] object-contain transition-transform duration-200 group-hover:scale-105 group-focus-within:scale-105"
+              className="ui-moment-depth max-h-16 sm:max-h-[74px] max-w-[72%] object-contain"
             />
           ) : channel.type === 'radio' ? (
-            <Radio className="h-8 w-8 text-violet-400/80" />
+            <Radio className="ui-moment-depth h-9 w-9 text-slate-400" />
           ) : (
-            <Tv className="h-8 w-8 text-slate-600" />
+            <Tv className="ui-moment-depth h-9 w-9 text-slate-600" />
           )}
 
           <span
             aria-hidden="true"
-            className={`absolute bottom-2 right-2 flex h-7 w-7 items-center justify-center rounded-lg bg-violet-600 text-white transition-opacity duration-200 ${
-              isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+            className={`absolute bottom-3 right-3 flex h-9 w-9 items-center justify-center rounded-full bg-white text-[#06070A] shadow-lg transition-all duration-200 ${
+              isActive
+                ? 'opacity-100 scale-100'
+                : 'opacity-0 scale-90 group-hover:opacity-100 group-hover:scale-100 group-focus-within:opacity-100 group-focus-within:scale-100'
             }`}
           >
-            <Play className="h-3.5 w-3.5 fill-white" />
+            <Play className="h-4 w-4 fill-[#06070A]" />
           </span>
         </div>
 
-        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+        <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] px-4 py-3">
           <div className="min-w-0 space-y-0.5">
             <h3
-              className={`line-clamp-1 text-xs sm:text-sm font-bold ${
-                isActive ? 'text-violet-200' : 'text-slate-100'
+              className={`line-clamp-1 text-sm font-bold tracking-tight ${
+                isActive ? 'text-white' : 'text-slate-100'
               }`}
             >
               {channel.name}
@@ -116,14 +115,18 @@ export function ChannelCard({
                 ? 'بث إذاعي مباشر'
                 : isActive
                   ? 'يعمل الآن · مباشر'
-                  : 'بث مباشر · جودة عالية'}
+                  : channel.sources.length > 1
+                    ? `مباشر · ${channel.sources.length} سيرفرات`
+                    : 'بث مباشر · جودة متكيّفة'}
             </p>
           </div>
           {isActive && (
             <span
               aria-hidden="true"
-              className="h-2 w-2 shrink-0 rounded-full bg-rose-500"
-            />
+              className="text-[10px] font-bold text-emerald-400 whitespace-nowrap shrink-0"
+            >
+              نشط
+            </span>
           )}
         </div>
       </button>

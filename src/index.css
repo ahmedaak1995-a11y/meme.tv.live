@@ -116,16 +116,43 @@
 
 .motion-enabled .ui-moment-card {
   position: relative;
-  transform: translate3d(0, 0, 0);
+  transform-style: preserve-3d;
+  transform:
+    perspective(900px)
+    rotateX(var(--rx, 0deg))
+    rotateY(var(--ry, 0deg))
+    translate3d(0, var(--ty, 0px), 0)
+    scale(var(--tilt-scale, 1));
   will-change: transform, box-shadow;
   transition:
-    transform 0.42s var(--ease-moment),
+    transform 0.28s var(--ease-moment),
     border-color 0.32s ease,
     background-color 0.32s ease,
     box-shadow 0.42s var(--ease-moment);
 }
 
-/* Soft inner radial spotlight following pointer */
+/* Smooth fast tracking while pointer actively tilts card */
+.motion-enabled .ui-moment-card[data-tilting="true"] {
+  transition:
+    transform 0.08s ease-out,
+    border-color 0.28s ease,
+    background-color 0.28s ease,
+    box-shadow 0.35s var(--ease-moment);
+}
+
+/* Inner logo / badge subtle 3D depth parallax */
+.motion-enabled .ui-moment-card .ui-moment-depth {
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.32s var(--ease-moment);
+  will-change: transform;
+}
+
+.motion-enabled .ui-moment-card:hover .ui-moment-depth,
+.motion-enabled .ui-moment-card:focus-within .ui-moment-depth {
+  transform: translate3d(var(--px, 0px), var(--py, 0px), 22px) scale(1.07);
+}
+
+/* Soft inner radial spotlight + specular sheen following pointer */
 .motion-enabled .ui-moment-card::after {
   content: "";
   position: absolute;
@@ -134,13 +161,13 @@
   pointer-events: none;
   opacity: 0;
   z-index: 2;
-  transition: opacity 0.38s var(--ease-moment);
+  transition: opacity 0.36s var(--ease-moment);
   background:
     radial-gradient(
       260px circle at var(--mx, 50%) var(--my, 35%),
-      rgba(var(--accent-rgb, 139, 92, 246), 0.24),
-      rgba(255, 255, 255, 0.08) 38%,
-      transparent 72%
+      rgba(var(--accent-rgb, 139, 92, 246), 0.26),
+      rgba(255, 255, 255, 0.1) 36%,
+      transparent 70%
     );
 }
 
@@ -173,7 +200,12 @@
 }
 
 .motion-enabled .ui-moment-card:hover {
-  transform: translate3d(0, -5px, 0) scale(1.022);
+  transform:
+    perspective(900px)
+    rotateX(var(--rx, 0deg))
+    rotateY(var(--ry, 0deg))
+    translate3d(0, var(--ty, -6px), 0)
+    scale(var(--tilt-scale, 1.04));
   animation: neonBorderPulse 1.8s ease-in-out infinite;
 }
 
@@ -189,7 +221,44 @@
 }
 
 .motion-enabled .ui-moment-card:active {
-  transform: translate3d(0, -1px, 0) scale(0.975);
+  transform:
+    perspective(900px)
+    rotateX(calc(var(--rx, 0deg) * 0.4))
+    rotateY(calc(var(--ry, 0deg) * 0.4))
+    translate3d(0, -1px, 0)
+    scale(0.978);
+}
+
+@keyframes momentClickRipple {
+  0% {
+    transform: scale(0);
+    opacity: 0.62;
+  }
+  55% {
+    opacity: 0.34;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 0;
+  }
+}
+
+.ui-moment-ripple {
+  position: absolute;
+  border-radius: 9999px;
+  pointer-events: none;
+  z-index: 4;
+  transform: scale(0);
+  transform-origin: center;
+  will-change: transform, opacity;
+  background: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.72) 0%,
+    rgba(var(--accent-rgb, 139, 92, 246), 0.52) 42%,
+    rgba(var(--accent-rgb, 139, 92, 246), 0.16) 72%,
+    transparent 100%
+  );
+  animation: momentClickRipple 0.68s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .motion-enabled .ui-moment-btn {
@@ -483,6 +552,61 @@
   -webkit-background-clip: text;
   background-clip: text;
   animation: txtShimmer 3.2s linear infinite;
+}
+
+/* ============================================================================
+ * Silent Cross-Platform OS / Browser / Device Adaptation Rules
+ * (Driven automatically by initSilentPlatformAdapter — zero visible UI)
+ * ============================================================================ */
+html {
+  --app-vh: 1vh;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+/* iOS / iPadOS Safari dynamic viewport, safe areas & smooth momentum scroll */
+html[data-os="ios"] body,
+html[data-os="ipados"] body {
+  min-height: calc(var(--app-vh, 1vh) * 100);
+  min-height: 100dvh;
+  overscroll-behavior-y: none;
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+html[data-browser="safari"] video {
+  -webkit-transform: translateZ(0);
+  transform: translateZ(0);
+}
+
+html[data-touch="true"] .overflow-x-auto {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+
+/* Disable heavy blur filters where unsupported or slow (Smart TV / WebView) */
+html[data-backdrop="solid"] .backdrop-blur-md,
+html[data-backdrop="solid"] .backdrop-blur-xl,
+html[data-backdrop="solid"] .backdrop-blur-sm {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background-color: rgba(10, 12, 18, 0.92);
+}
+
+/* Smart TV (Android TV / Tizen / webOS) clear D-pad focus & accessible actions */
+html[data-device="tv"] [data-tv-card="true"]:focus-visible {
+  outline: 3px solid rgba(var(--accent-rgb, 139, 92, 246), 0.95);
+  outline-offset: 2px;
+}
+
+html[data-device="tv"] .ui-moment-card button[aria-label*="المفضلة"] {
+  opacity: 0.88;
+}
+
+/* Firefox clean thin dark scrollbars */
+html[data-browser="firefox"] * {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) rgba(255, 255, 255, 0.02);
 }
 
 @media (prefers-reduced-motion: reduce) {

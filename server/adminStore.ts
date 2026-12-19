@@ -4,6 +4,7 @@ import path from 'node:path';
 import type {
   AccentPreset,
   AdminSiteConfig,
+  ChannelOverrideEntry,
   CustomChannelEntry,
   ExtraServerEntry,
   OverlayTextAnimation,
@@ -54,16 +55,16 @@ const DEFAULT_PUBLIC_CONFIG: PublicSiteConfig = {
   siteSubtitle: 'بث مباشر فائق الجودة للرياضة والقنوات التلفزيونية والإذاعية حتى دقة 4K',
   copyrightText: '© 2027 ميمي - MEMI · جميع الحقوق محفوظة',
   logoUrl: '/assets/aistudio/file_00000000eea88210839f71284307351e_f7aa0987.png',
-  splashEnabled: true,
+  splashEnabled: false,
   splashPosterUrl: '/src/assets/images/memi_channels_poster_1797448220605.jpg',
   splashDurationMs: 2600,
   heroTitle: 'بث مباشر بلا انقطاع',
   heroSubtitle: 'تغطية شاملة لقنوات beIN Sports وكافة الباقات العربية والعالمية مع تكيّف تلقائي للجودة.',
-  siteTemplate: 'android-tv',
+  siteTemplate: 'tod-cinema',
   accentPreset: 'violet',
   motionEnabled: true,
 
-  watermarkEnabled: true,
+  watermarkEnabled: false,
   watermarkUrl: '/assets/aistudio/file_00000000eea88210839f71284307351e_f7aa0987.png',
   watermarkPosition: 'top-right',
   watermarkX: 93,
@@ -109,6 +110,9 @@ const DEFAULT_PUBLIC_CONFIG: PublicSiteConfig = {
   maxQualityCap: 'auto',
   autoFailoverEnabled: true,
   lockPlayingStream: true,
+  watchdogEnabled: true,
+  fastScanEnabled: true,
+  prefetchOnHoverEnabled: true,
   autoPlayOnSelect: true,
   defaultMuted: false,
   defaultVideoFit: 'contain',
@@ -128,13 +132,14 @@ const DEFAULT_PUBLIC_CONFIG: PublicSiteConfig = {
   useFirecrawlIfAvailable: true,
   defaultTopicId: 'bein_sport',
 
-  pinnedTopicIds: ['bein_sport', 'bein_entir', 'live_matches', 'arabic_sport', 'hot_now'],
+  pinnedTopicIds: ['bein_sport', 'bein_entir', 'arabic_sport', 'hot_now'],
   hiddenTopicIds: [],
   hiddenChannelIds: [],
   featuredChannelIds: ['live_tv_beinsport1', 'live_tv_beinsport2', 'live_tv_beinsport3'],
 
   customChannels: [],
   extraServers: {},
+  channelOverrides: {},
 };
 
 function ensureDataDir(): void {
@@ -526,12 +531,33 @@ class AdminStore {
   getCustomChannelsForTopic(topicId: string, type: 'tv' | 'radio'): BroadcastChannel[] {
     return this.state.config.customChannels
       .filter((c) => c.type === type && c.topicId === topicId)
-      .map(mapCustomChannelToBroadcast);
+      .map((c) => this.applyOverrideToChannel(mapCustomChannelToBroadcast(c)));
   }
 
   getCustomChannelById(channelId: string): BroadcastChannel | null {
     const found = this.state.config.customChannels.find((c) => c.id === channelId);
-    return found ? mapCustomChannelToBroadcast(found) : null;
+    return found ? this.applyOverrideToChannel(mapCustomChannelToBroadcast(found)) : null;
+  }
+
+  getChannelOverride(channelId: string): ChannelOverrideEntry | undefined {
+    return this.state.config.channelOverrides?.[channelId];
+  }
+
+  applyOverrideToChannel(ch: BroadcastChannel): BroadcastChannel {
+    const ov = this.state.config.channelOverrides?.[ch.id];
+    if (!ov) return ch;
+    return {
+      ...ch,
+      name: ov.name && ov.name.trim() ? ov.name.trim() : ch.name,
+      logoUrl: ov.logoUrl !== undefined && ov.logoUrl.trim() ? ov.logoUrl.trim() : ch.logoUrl,
+      preferredEngine: ov.preferredEngine || ch.preferredEngine,
+    };
+  }
+
+  applyOverridesToChannels(list: BroadcastChannel[]): BroadcastChannel[] {
+    const map = this.state.config.channelOverrides;
+    if (!map || Object.keys(map).length === 0) return list;
+    return list.map((ch) => this.applyOverrideToChannel(ch));
   }
 
   verifyCredentials(username: string, password: string, ip: string): { ok: boolean; rateLimited?: boolean } {
@@ -807,6 +833,14 @@ class AdminStore {
         patch.autoFailoverEnabled !== undefined ? Boolean(patch.autoFailoverEnabled) : cur.autoFailoverEnabled,
       lockPlayingStream:
         patch.lockPlayingStream !== undefined ? Boolean(patch.lockPlayingStream) : (cur.lockPlayingStream ?? true),
+      watchdogEnabled:
+        patch.watchdogEnabled !== undefined ? Boolean(patch.watchdogEnabled) : (cur.watchdogEnabled ?? true),
+      fastScanEnabled:
+        patch.fastScanEnabled !== undefined ? Boolean(patch.fastScanEnabled) : (cur.fastScanEnabled ?? true),
+      prefetchOnHoverEnabled:
+        patch.prefetchOnHoverEnabled !== undefined
+          ? Boolean(patch.prefetchOnHoverEnabled)
+          : (cur.prefetchOnHoverEnabled ?? true),
       autoPlayOnSelect:
         patch.autoPlayOnSelect !== undefined ? Boolean(patch.autoPlayOnSelect) : (cur.autoPlayOnSelect ?? true),
       defaultMuted: patch.defaultMuted !== undefined ? Boolean(patch.defaultMuted) : cur.defaultMuted,
@@ -996,6 +1030,181 @@ class AdminStore {
     };
     this.persistSync(this.state);
     return true;
+  }
+
+  setChannelOverride(
+    channelId: string,
+    patch: Partial<ChannelOverrideEntry>
+  ): ChannelOverrideEntry {
+    const cleanId = String(channelId || '').trim().slice(0, 120);
+    if (!cleanId || !/^[a-zA-Z0-9._-]{2,120}$/.test(cleanId)) {
+      throw new Error('معرف القناة غير صالح');
+    }
+    const currentMap = { ...(this.state.config.channelOverrides || {}) };
+    const existing = currentMap[cleanId] || { channelId: cleanId };
+
+    const nextName =
+      patch.name !== undefined ? cleanString(patch.name, '', 120) : existing.name;
+    let nextLogo = existing.logoUrl;
+    if (patch.logoUrl !== undefined) {
+      const trimmed = String(patch.logoUrl || '').trim();
+      if (!trimmed) {
+        nextLogo = '';
+      } else if (trimmed.startsWith('data:')) {
+        throw new Error('يجب رفع الصورة أولاً بدلاً من تخزين رابط base64');
+      } else if (isSafeAssetOrUrl(trimmed)) {
+        nextLogo = trimmed.slice(0, 512);
+      } else {
+        throw new Error('رابط أيقونة القناة غير صالح');
+      }
+    }
+    const nextEngine =
+      patch.preferredEngine !== undefined
+        ? VALID_ENGINES.has(patch.preferredEngine)
+          ? patch.preferredEngine
+          : undefined
+        : existing.preferredEngine;
+
+    const entry: ChannelOverrideEntry = {
+      channelId: cleanId,
+      ...(nextName ? { name: nextName } : {}),
+      ...(nextLogo !== undefined && nextLogo !== '' ? { logoUrl: nextLogo } : {}),
+      ...(nextEngine ? { preferredEngine: nextEngine } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (!entry.name && !entry.logoUrl && !entry.preferredEngine) {
+      delete currentMap[cleanId];
+    } else {
+      currentMap[cleanId] = entry;
+    }
+
+    this.state = {
+      ...this.state,
+      config: {
+        ...this.state.config,
+        channelOverrides: currentMap,
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    this.persistSync(this.state);
+    return entry;
+  }
+
+  deleteChannelOverride(channelId: string): boolean {
+    const cleanId = String(channelId || '').trim();
+    const currentMap = { ...(this.state.config.channelOverrides || {}) };
+    if (!(cleanId in currentMap)) return false;
+    delete currentMap[cleanId];
+    this.state = {
+      ...this.state,
+      config: {
+        ...this.state.config,
+        channelOverrides: currentMap,
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    this.persistSync(this.state);
+    return true;
+  }
+
+  applyBulkPreferredEngines(assignments: Record<string, PlayerEngineId>): Record<string, ChannelOverrideEntry> {
+    const currentMap = { ...(this.state.config.channelOverrides || {}) };
+    const now = new Date().toISOString();
+    for (const [rawId, engine] of Object.entries(assignments)) {
+      const cleanId = rawId.trim().slice(0, 120);
+      if (!cleanId || !/^[a-zA-Z0-9._-]{2,120}$/.test(cleanId)) continue;
+      if (!VALID_ENGINES.has(engine)) continue;
+      const existing = currentMap[cleanId] || { channelId: cleanId };
+      currentMap[cleanId] = {
+        ...existing,
+        channelId: cleanId,
+        preferredEngine: engine,
+        updatedAt: now,
+      };
+    }
+    this.state = {
+      ...this.state,
+      config: {
+        ...this.state.config,
+        channelOverrides: currentMap,
+      },
+      updatedAt: now,
+    };
+    this.persistSync(this.state);
+    return currentMap;
+  }
+
+  replaceAllCustomChannels(channels: CustomChannelEntry[]): void {
+    const valid: CustomChannelEntry[] = [];
+    for (const ch of channels.slice(0, 150)) {
+      try {
+        const name = cleanString(ch.name, '', 80);
+        const servers = (Array.isArray(ch.servers) ? ch.servers : [])
+          .map((s) => sanitizeServerEntry(s))
+          .filter((s): s is ExtraServerEntry => s !== null);
+        if (!name || servers.length === 0) continue;
+        const id =
+          typeof ch.id === 'string' && /^[a-zA-Z0-9_-]{2,80}$/.test(ch.id)
+            ? ch.id
+            : `custom_ch_${crypto.randomBytes(5).toString('hex')}`;
+        valid.push({
+          id,
+          name,
+          topicId: cleanString(ch.topicId, 'bein_sport', 80),
+          type: ch.type === 'radio' ? 'radio' : 'tv',
+          logoUrl: ch.logoUrl && isSafeAssetOrUrl(ch.logoUrl) ? ch.logoUrl.trim().slice(0, 512) : '',
+          featured: Boolean(ch.featured),
+          servers,
+        });
+      } catch {
+        // skip malformed entry
+      }
+    }
+    this.state = {
+      ...this.state,
+      config: {
+        ...this.state.config,
+        customChannels: valid,
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    this.persistSync(this.state);
+  }
+
+  replaceAllChannelOverrides(overrides: Record<string, ChannelOverrideEntry>): void {
+    const nextMap: Record<string, ChannelOverrideEntry> = {};
+    for (const [rawId, entry] of Object.entries(overrides || {})) {
+      const cleanId = rawId.trim().slice(0, 120);
+      if (!cleanId || !/^[a-zA-Z0-9._-]{2,120}$/.test(cleanId)) continue;
+      if (!entry || typeof entry !== 'object') continue;
+      const name = entry.name ? cleanString(entry.name, '', 120) : undefined;
+      const logoUrl =
+        entry.logoUrl && !entry.logoUrl.startsWith('data:') && isSafeAssetOrUrl(entry.logoUrl)
+          ? entry.logoUrl.trim().slice(0, 512)
+          : undefined;
+      const preferredEngine =
+        entry.preferredEngine && VALID_ENGINES.has(entry.preferredEngine)
+          ? entry.preferredEngine
+          : undefined;
+      if (!name && !logoUrl && !preferredEngine) continue;
+      nextMap[cleanId] = {
+        channelId: cleanId,
+        ...(name ? { name } : {}),
+        ...(logoUrl ? { logoUrl } : {}),
+        ...(preferredEngine ? { preferredEngine } : {}),
+        updatedAt: entry.updatedAt || new Date().toISOString(),
+      };
+    }
+    this.state = {
+      ...this.state,
+      config: {
+        ...this.state.config,
+        channelOverrides: nextMap,
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    this.persistSync(this.state);
   }
 
   saveUploadedLogo(dataUrlOrBase64: string): { url: string; filename: string; sizeBytes: number } {

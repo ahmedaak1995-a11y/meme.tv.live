@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Flame,
   Home,
   Radio,
   RefreshCw,
@@ -14,7 +13,6 @@ import { AdminPanel } from './components/AdminPanel';
 import { AndroidTvHome } from './components/AndroidTvHome';
 import { CategorySidebar } from './components/CategorySidebar';
 import { ChannelCard } from './components/ChannelCard';
-import { SplashScreen } from './components/SplashScreen';
 import { VideoStage } from './components/VideoStage';
 import type {
   BroadcastChannel,
@@ -23,13 +21,15 @@ import type {
   ChannelStreamsPayload,
   StreamSource,
 } from './types/broadcast';
-import type { PublicSiteConfig } from './types/config';
+import type { ChannelOverrideEntry, PublicSiteConfig } from './types/config';
 import { getAccentPalette, getSiteTemplate } from './utils/accentTheme';
 import {
   loadUserFavoritesFromFirestore,
   observeAuth,
   removeUserFavoriteFromFirestore,
   saveUserFavoriteToFirestore,
+  subscribeChannelOverrides,
+  subscribeCustomChannels,
   subscribeSiteConfig,
   testFirestoreConnection,
 } from './firebase';
@@ -58,14 +58,21 @@ function readStoredChannels(key: string, fallbackKey?: string): BroadcastChannel
   }
 }
 
-function shouldSkipSplashOnBoot(): boolean {
-  if (typeof window === 'undefined') return false;
-  if (isAdminPath(window.location.pathname)) return true;
-  const params = new URLSearchParams(window.location.search);
-  return params.get('autostart') === '1';
-}
+const SPORTS_QUICK_IDS = ['bein_sport', 'bein_entir', 'arabic_sport'];
 
-const SPORTS_QUICK_IDS = ['bein_sport', 'bein_entir', 'live_matches', 'arabic_sport'];
+function applyChannelOverrideToItem(
+  ch: BroadcastChannel,
+  overrides?: Record<string, ChannelOverrideEntry>
+): BroadcastChannel {
+  const ov = overrides?.[ch.id];
+  if (!ov) return ch;
+  return {
+    ...ch,
+    name: ov.name && ov.name.trim() ? ov.name.trim() : ch.name,
+    logoUrl: ov.logoUrl && ov.logoUrl.trim() ? ov.logoUrl.trim() : ch.logoUrl,
+    preferredEngine: ov.preferredEngine || ch.preferredEngine,
+  };
+}
 
 export default function App() {
   const [routePath, setRoutePath] = useState<string>(() =>
@@ -74,7 +81,7 @@ export default function App() {
   const [siteConfig, setSiteConfig] = useState<PublicSiteConfig | undefined>(undefined);
   const [configLoaded, setConfigLoaded] = useState<boolean>(false);
 
-  const [showSplash, setShowSplash] = useState<boolean>(() => !shouldSkipSplashOnBoot());
+  const prefetchedMapRef = useRef<Map<string, number>>(new Map());
   const [tvScreen, setTvScreen] = useState<TvScreen>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
@@ -89,7 +96,7 @@ export default function App() {
   const [activeTopicId, setActiveTopicId] = useState<string>('bein_sport');
   const [channels, setChannels] = useState<BroadcastChannel[]>([]);
   const [beinRowChannels, setBeinRowChannels] = useState<BroadcastChannel[]>([]);
-  const [matchRowChannels, setMatchRowChannels] = useState<BroadcastChannel[]>([]);
+  const [cloudOverrides, setCloudOverrides] = useState<Record<string, ChannelOverrideEntry>>({});
   const [loadingTopics, setLoadingTopics] = useState<boolean>(true);
   const [loadingChannels, setLoadingChannels] = useState<boolean>(true);
 
@@ -152,9 +159,6 @@ export default function App() {
         const data = (await res.json()) as { config?: PublicSiteConfig };
         if (data.config) {
           setSiteConfig(data.config);
-          if (!data.config.splashEnabled) {
-            setShowSplash(false);
-          }
         }
       }
     } catch {
@@ -168,14 +172,31 @@ export default function App() {
     void fetchPublicConfig();
     void testFirestoreConnection();
 
-    // Real-time cloud sync from Firestore (single compact doc: 1 read on load + live admin edits)
     const unsubConfig = subscribeSiteConfig((cloudPatch) => {
+      const hasModernSchema =
+        'watchdogEnabled' in cloudPatch || 'fastScanEnabled' in cloudPatch;
       setSiteConfig((prev) => {
-        const merged = { ...(prev || {}), ...cloudPatch } as PublicSiteConfig;
-        if (cloudPatch.splashEnabled === false) {
-          setShowSplash(false);
+        const sanitizedPatch = { ...cloudPatch };
+        if (!hasModernSchema) {
+          delete sanitizedPatch.watermarkEnabled;
+          delete sanitizedPatch.splashEnabled;
+          delete sanitizedPatch.siteTemplate;
         }
-        return merged;
+        return { ...(prev || {}), ...sanitizedPatch } as PublicSiteConfig;
+      });
+    });
+
+    const unsubOverrides = subscribeChannelOverrides((ovMap) => {
+      setCloudOverrides(ovMap);
+    });
+
+    const unsubCustom = subscribeCustomChannels((cloudCustom) => {
+      setSiteConfig((prev) => {
+        if (!prev) return prev;
+        if (cloudCustom.length === 0 && (prev.customChannels || []).length > 0) {
+          return prev;
+        }
+        return { ...prev, customChannels: cloudCustom };
       });
     });
 
@@ -196,6 +217,8 @@ export default function App() {
 
     return () => {
       unsubConfig();
+      unsubOverrides();
+      unsubCustom();
       unsubAuth();
     };
   }, [fetchPublicConfig]);
@@ -252,6 +275,13 @@ export default function App() {
       });
   }, [topics, siteConfig?.hiddenTopicIds, siteConfig?.pinnedTopicIds]);
 
+  const effectiveChannelOverrides = useMemo<Record<string, ChannelOverrideEntry>>(() => {
+    return {
+      ...(siteConfig?.channelOverrides || {}),
+      ...cloudOverrides,
+    };
+  }, [siteConfig?.channelOverrides, cloudOverrides]);
+
   const hiddenChannelSet = useMemo(
     () => new Set(siteConfig?.hiddenChannelIds || []),
     [siteConfig?.hiddenChannelIds]
@@ -284,7 +314,7 @@ export default function App() {
           `/api/channel/${encodeURIComponent(channel.id)}/streams?${params.toString()}`
         );
         if (res.ok) {
-          const payload = (await res.json()) as ChannelStreamsPayload;
+          const payload = (await res.json()) as ChannelStreamsPayload & { preferredEngine?: BroadcastChannel['preferredEngine'] };
           if (activeChannelRef.current?.id === channel.id) {
             if (payload.sources.length > 0) {
               if (silent) {
@@ -311,11 +341,15 @@ export default function App() {
             }
             setActiveChannel((prev) =>
               prev && prev.id === channel.id
-                ? {
-                    ...prev,
-                    ...(payload.channel ? payload.channel : {}),
-                    sources: payload.sources,
-                  }
+                ? applyChannelOverrideToItem(
+                    {
+                      ...prev,
+                      ...(payload.channel ? payload.channel : {}),
+                      ...(payload.preferredEngine ? { preferredEngine: payload.preferredEngine } : {}),
+                      sources: payload.sources,
+                    },
+                    effectiveChannelOverrides
+                  )
                 : prev
             );
           }
@@ -428,22 +462,17 @@ export default function App() {
     [effectiveFgCode, selectChannel, tvScreen]
   );
 
-  // Fetch swimlane row data (beIN Sports + Live Matches) silently for Android TV Home
+  // Fetch swimlane row data (beIN Sports) silently for Android TV Home
   const loadHomeSwimlanes = useCallback(
     async (forceRefresh = false) => {
       try {
         const refreshParam = forceRefresh ? '&refresh=1' : '';
-        const [beinRes, matchRes] = await Promise.all([
-          fetch(`/api/channels?topic=bein_sport&type=tv&fgCode=${effectiveFgCode}&lang=ar${refreshParam}`),
-          fetch(`/api/channels?topic=live_matches&type=tv&fgCode=${effectiveFgCode}&lang=ar${refreshParam}`),
-        ]);
+        const beinRes = await fetch(
+          `/api/channels?topic=bein_sport&type=tv&fgCode=${effectiveFgCode}&lang=ar${refreshParam}`
+        );
         if (beinRes.ok) {
           const data = (await beinRes.json()) as { channels: BroadcastChannel[] };
           setBeinRowChannels(data.channels || []);
-        }
-        if (matchRes.ok) {
-          const data = (await matchRes.json()) as { channels: BroadcastChannel[] };
-          setMatchRowChannels(data.channels || []);
         }
       } catch {
         // ignore transient swimlane errors
@@ -463,7 +492,6 @@ export default function App() {
         kind === 'tv'
           ? loadedTopics.find((t) => t.id === preferredDefault)?.id ||
             loadedTopics.find((t) => t.id === 'bein_sport')?.id ||
-            loadedTopics.find((t) => t.id === 'live_matches')?.id ||
             loadedTopics[0]?.id ||
             'bein_sport'
           : loadedTopics[0]?.id || '';
@@ -645,20 +673,6 @@ export default function App() {
     await loadChannelsForTopic(targetId, 'tv', false, false, false);
   };
 
-  const handleJumpToMatches = async () => {
-    setViewMode('browse');
-    setTvScreen('player');
-    setSearchQuery('');
-    setSearchResults(null);
-    if (kind !== 'tv') {
-      setKind('tv');
-      return;
-    }
-    const targetId = visibleTopics.find((t) => t.id === 'live_matches')?.id || 'live_matches';
-    setActiveTopicId(targetId);
-    await loadChannelsForTopic(targetId, 'tv', true, false, false);
-  };
-
   const handleForceSync = async () => {
     setSyncingAll(true);
     try {
@@ -700,7 +714,6 @@ export default function App() {
       const found =
         channels.find((c) => c.id === channelId) ||
         beinRowChannels.find((c) => c.id === channelId) ||
-        matchRowChannels.find((c) => c.id === channelId) ||
         searchResults?.find((c) => c.id === channelId) ||
         (activeChannel?.id === channelId ? activeChannel : undefined);
       if (!found) return prev;
@@ -709,54 +722,78 @@ export default function App() {
     });
   };
 
+  const handlePrefetchChannel = useCallback(
+    (ch: BroadcastChannel) => {
+      if (!(siteConfig?.prefetchOnHoverEnabled ?? true)) return;
+      const now = Date.now();
+      const lastTs = prefetchedMapRef.current.get(ch.id) || 0;
+      if (now - lastTs < 60_000) return;
+      prefetchedMapRef.current.set(ch.id, now);
+      const q = new URLSearchParams({
+        type: ch.type,
+        fgCode: effectiveFgCode,
+        lang: 'ar',
+      });
+      void fetch(`/api/channel/${encodeURIComponent(ch.id)}/prefetch?${q.toString()}`, {
+        method: 'POST',
+      }).catch(() => {});
+    },
+    [siteConfig?.prefetchOnHoverEnabled, effectiveFgCode]
+  );
+
   const displayedChannels = useMemo(() => {
     const base =
       searchResults !== null ? searchResults : viewMode === 'favorites' ? favorites : channels;
-    return base.filter((ch) => !hiddenChannelSet.has(ch.id));
-  }, [searchResults, viewMode, favorites, channels, hiddenChannelSet]);
+    return base
+      .filter((ch) => !hiddenChannelSet.has(ch.id))
+      .map((ch) => applyChannelOverrideToItem(ch, effectiveChannelOverrides));
+  }, [searchResults, viewMode, favorites, channels, hiddenChannelSet, effectiveChannelOverrides]);
 
   const filteredBeinRow = useMemo(
-    () => beinRowChannels.filter((c) => !hiddenChannelSet.has(c.id)),
-    [beinRowChannels, hiddenChannelSet]
-  );
-
-  const filteredMatchRow = useMemo(
-    () => matchRowChannels.filter((c) => !hiddenChannelSet.has(c.id)),
-    [matchRowChannels, hiddenChannelSet]
+    () =>
+      beinRowChannels
+        .filter((c) => !hiddenChannelSet.has(c.id))
+        .map((ch) => applyChannelOverrideToItem(ch, effectiveChannelOverrides)),
+    [beinRowChannels, hiddenChannelSet, effectiveChannelOverrides]
   );
 
   const featuredRowChannels = useMemo(() => {
     const pool = new Map<string, BroadcastChannel>();
-    for (const ch of [...filteredBeinRow, ...filteredMatchRow, ...channels]) {
+    for (const ch of [...filteredBeinRow, ...displayedChannels]) {
       pool.set(ch.id, ch);
     }
     const out: BroadcastChannel[] = [];
     for (const custom of siteConfig?.customChannels || []) {
       if (custom.featured) {
-        out.push({
-          id: custom.id,
-          name: custom.name,
-          topicId: custom.topicId,
-          type: custom.type,
-          logoUrl: custom.logoUrl,
-          rawUrl: custom.servers[0]?.url || '',
-          agent: '',
-          backupRaw: '',
-          sources: custom.servers.map((s, idx) => ({
-            id: `custom_${s.id}_${idx}`,
-            label: s.label,
-            tag: s.qualityTag || 'HD',
-            qualityTag: s.qualityTag || 'HD',
-            format: s.format,
-            url: s.url,
-            proxiedUrl:
-              s.format === 'iframe' ? s.url : `/api/stream/proxy?url=${encodeURIComponent(s.url)}`,
-            headers: {},
-            acceptSSL: true,
-            isPrimary: idx === 0,
-            status: s.format === 'iframe' ? 'embed' : 'verified',
-          })),
-        });
+        out.push(
+          applyChannelOverrideToItem(
+            {
+              id: custom.id,
+              name: custom.name,
+              topicId: custom.topicId,
+              type: custom.type,
+              logoUrl: custom.logoUrl,
+              rawUrl: custom.servers[0]?.url || '',
+              agent: '',
+              backupRaw: '',
+              sources: custom.servers.map((s, idx) => ({
+                id: `custom_${s.id}_${idx}`,
+                label: s.label,
+                tag: s.qualityTag || 'HD',
+                qualityTag: s.qualityTag || 'HD',
+                format: s.format,
+                url: s.url,
+                proxiedUrl:
+                  s.format === 'iframe' ? s.url : `/api/stream/proxy?url=${encodeURIComponent(s.url)}`,
+                headers: {},
+                acceptSSL: true,
+                isPrimary: idx === 0,
+                status: s.format === 'iframe' ? 'embed' : 'verified',
+              })),
+            },
+            effectiveChannelOverrides
+          )
+        );
       }
     }
     for (const fid of siteConfig?.featuredChannelIds || []) {
@@ -768,11 +805,11 @@ export default function App() {
     return out;
   }, [
     filteredBeinRow,
-    filteredMatchRow,
-    channels,
+    displayedChannels,
     siteConfig?.customChannels,
     siteConfig?.featuredChannelIds,
     hiddenChannelSet,
+    effectiveChannelOverrides,
   ]);
 
   const featuredHeroChannel = useMemo(() => {
@@ -824,12 +861,6 @@ export default function App() {
     viewMode === 'browse' &&
     !searchResults &&
     (activeTopicId === 'bein_sport' || activeTopicId === 'bein_entir');
-  const isMatchesActive =
-    tvScreen === 'player' &&
-    kind === 'tv' &&
-    viewMode === 'browse' &&
-    !searchResults &&
-    activeTopicId === 'live_matches';
 
   const openSearch = () => {
     setSearchOpen((prev) => {
@@ -853,15 +884,7 @@ export default function App() {
 
   return (
     <div className={`min-h-screen ${template.pageBg} text-slate-100 flex pb-16 md:pb-0 ${motionEnabled ? 'motion-enabled' : ''}`}>
-      {showSplash && (siteConfig?.splashEnabled ?? true) && (
-        <SplashScreen
-          ready={!loadingTopics && !loadingChannels}
-          siteConfig={siteConfig}
-          onEnter={() => setShowSplash(false)}
-        />
-      )}
-
-      {/* Android TV / Smart TV Vertical Navigation Rail (Desktop & TV) */}
+      {/* Luxury Dark Cinema Navigation Rail (Desktop & Smart TV) */}
       <aside
         aria-label="قائمة التنقل الرئيسية"
         className={`hidden md:flex sticky top-0 h-screen w-[86px] shrink-0 flex-col items-center justify-between border-l ${template.borderClass} ${template.railBg} py-4 px-2 z-40`}
@@ -931,7 +954,7 @@ export default function App() {
                 setSearchQuery('');
                 setSearchResults(null);
                 setKind('tv');
-                if (activeTopicId === 'bein_sport' || activeTopicId === 'live_matches') {
+                if (activeTopicId === 'bein_sport') {
                   const alt = visibleTopics.find((t) => t.id === 'hot_now')?.id || 'hot_now';
                   setActiveTopicId(alt);
                   void loadChannelsForTopic(alt, 'tv', false, false, false);
@@ -942,7 +965,6 @@ export default function App() {
                 kind === 'tv' &&
                 viewMode === 'browse' &&
                 !isBeinActive &&
-                !isMatchesActive &&
                 !searchResults
                   ? `${accent.solidBg} text-white shadow-lg shadow-black/60`
                   : 'text-slate-400 hover:bg-white/6 hover:text-white'
@@ -950,19 +972,6 @@ export default function App() {
             >
               <Tv className="h-5 w-5" />
               <span className="whitespace-nowrap">القنوات</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleJumpToMatches()}
-              className={`ui-moment-nav flex w-full flex-col items-center justify-center gap-1 rounded-2xl py-2.5 text-[11px] font-bold transition-all focus:outline-none focus-visible:ring-2 ${accent.ring} ${
-                isMatchesActive
-                  ? `${accent.solidBg} text-white shadow-lg shadow-black/60`
-                  : 'text-slate-400 hover:bg-white/6 hover:text-white'
-              }`}
-            >
-              <Flame className="h-5 w-5" />
-              <span className="whitespace-nowrap">مباشر</span>
             </button>
 
             <button
@@ -1132,7 +1141,6 @@ export default function App() {
               siteConfig={siteConfig}
               featuredChannel={featuredHeroChannel}
               beinChannels={filteredBeinRow}
-              matchChannels={filteredMatchRow}
               featuredRowChannels={featuredRowChannels}
               topics={visibleTopics}
               favoriteIds={favoriteIds}
@@ -1141,6 +1149,7 @@ export default function App() {
               onOpenServersForChannel={(ch) => void selectChannel(ch, true)}
               onSelectTopic={handleSelectTopic}
               onToggleFavorite={handleToggleFavorite}
+              onPrefetchChannel={handlePrefetchChannel}
             />
           ) : (
             <>
@@ -1182,7 +1191,11 @@ export default function App() {
 
               {/* Full-Width Smart TV Cinema Stage (with Top-Right Watermark & Smart ABR) */}
               <VideoStage
-                channel={activeChannel}
+                channel={
+                  activeChannel
+                    ? applyChannelOverrideToItem(activeChannel, effectiveChannelOverrides)
+                    : null
+                }
                 sources={activeSources}
                 activeSourceIndex={activeSourceIndex}
                 loadingStreams={loadingStreams}
@@ -1258,6 +1271,7 @@ export default function App() {
                         isFavorite={favoriteIds.has(ch.id)}
                         onSelect={(selected) => void selectChannel(selected, false)}
                         onToggleFavorite={handleToggleFavorite}
+                        onPrefetch={handlePrefetchChannel}
                       />
                     ))}
                   </div>

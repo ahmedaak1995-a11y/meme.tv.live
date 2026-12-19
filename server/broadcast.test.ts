@@ -26,6 +26,10 @@ import {
   detectCornerBackgroundColor,
   removeBackgroundFromPixels,
 } from '../src/utils/bgRemover';
+import {
+  chooseBestEngineForSources,
+  optimizeChannelsBestPlayers,
+} from './playerOptimizer';
 
 test('parseChannelSources parses primary JSON ClearKey DASH source and backup HLS sources', () => {
   const primaryJson = JSON.stringify({
@@ -587,6 +591,105 @@ test('adminStore.updateConfig validates overlayText, multi-cue list caps, hex co
       allowVolumeControl: prev.allowVolumeControl,
       autoHideControlsSec: prev.autoHideControlsSec,
     });
+  }
+});
+
+test('chooseBestEngineForSources selects optimal engine per stream format and DRM', () => {
+  const dashClearKey: StreamSource = {
+    id: 'd1',
+    label: 'DASH CK',
+    format: 'dash',
+    url: 'https://cdn.example.com/a.mpd',
+    proxiedUrl: '/api/stream/proxy?url=a',
+    headers: {},
+    acceptSSL: true,
+    clearKey: { kidHex: '00112233445566778899aabbccddeeff', keyHex: 'ffeeddccbbaa99887766554433221100' },
+    status: 'verified',
+  };
+  assert.equal(chooseBestEngineForSources([dashClearKey], 'tv').engine, 'shaka');
+
+  const hlsSrc: StreamSource = {
+    id: 'h1',
+    label: 'HLS',
+    format: 'hls',
+    url: 'https://cdn.example.com/live.m3u8',
+    proxiedUrl: '/api/stream/proxy?url=h',
+    headers: {},
+    acceptSSL: true,
+    status: 'verified',
+  };
+  assert.equal(chooseBestEngineForSources([hlsSrc], 'tv').engine, 'hlsjs');
+
+  const radioSrc: StreamSource = {
+    id: 'r1',
+    label: 'MP3',
+    format: 'audio',
+    url: 'https://cdn.example.com/radio.mp3',
+    proxiedUrl: '/api/stream/proxy?url=r',
+    headers: {},
+    acceptSSL: true,
+    status: 'verified',
+  };
+  assert.equal(chooseBestEngineForSources([radioSrc], 'radio').engine, 'html5');
+
+  const iframeSrc: StreamSource = {
+    id: 'i1',
+    label: 'Embed',
+    format: 'iframe',
+    url: 'https://embed.example.com/p',
+    proxiedUrl: 'https://embed.example.com/p',
+    headers: {},
+    acceptSSL: true,
+    status: 'embed',
+  };
+  assert.equal(chooseBestEngineForSources([iframeSrc], 'tv').engine, 'embed');
+
+  const batch = optimizeChannelsBestPlayers([
+    { channelId: 'ch_ck', type: 'tv', sources: [dashClearKey] },
+    { channelId: 'ch_hls', type: 'tv', sources: [hlsSrc] },
+    { channelId: 'ch_rad', type: 'radio', sources: [radioSrc] },
+  ]);
+  assert.equal(batch.summary.totalEvaluated, 3);
+  assert.equal(batch.assignments.ch_ck, 'shaka');
+  assert.equal(batch.assignments.ch_hls, 'hlsjs');
+  assert.equal(batch.assignments.ch_rad, 'html5');
+});
+
+test('adminStore channel overrides rename, set icon URL, assign best player, and reject base64', () => {
+  const id = 'test_override_ch_1';
+  try {
+    const saved = adminStore.setChannelOverride(id, {
+      name: 'بي إن سبورت 1 HD',
+      logoUrl: '/api/uploads/wm_1234567890abcdef.png',
+      preferredEngine: 'shaka',
+    });
+    assert.equal(saved.channelId, id);
+    assert.equal(saved.name, 'بي إن سبورت 1 HD');
+    assert.equal(saved.preferredEngine, 'shaka');
+
+    const applied = adminStore.applyOverrideToChannel({
+      id,
+      name: 'Old Name',
+      topicId: 'bein_sport',
+      type: 'tv',
+      logoUrl: 'https://old.example/logo.png',
+      rawUrl: '',
+      agent: '',
+      backupRaw: '',
+      sources: [],
+    });
+    assert.equal(applied.name, 'بي إن سبورت 1 HD');
+    assert.equal(applied.logoUrl, '/api/uploads/wm_1234567890abcdef.png');
+    assert.equal(applied.preferredEngine, 'shaka');
+
+    assert.throws(() =>
+      adminStore.setChannelOverride(id, { logoUrl: 'data:image/png;base64,iVBORw0KGgo=' })
+    );
+
+    assert.equal(adminStore.deleteChannelOverride(id), true);
+    assert.equal(adminStore.getChannelOverride(id), undefined);
+  } finally {
+    adminStore.deleteChannelOverride(id);
   }
 });
 

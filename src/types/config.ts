@@ -92,6 +92,14 @@ export interface CustomChannelEntry {
   servers: ExtraServerEntry[];
 }
 
+export interface ChannelOverrideEntry {
+  channelId: string;
+  name?: string;
+  logoUrl?: string;
+  preferredEngine?: PlayerEngineId;
+  updatedAt?: string;
+}
+
 export interface PublicSiteConfig {
   siteName: string;
   siteBrandTag: string;
@@ -156,6 +164,9 @@ export interface PublicSiteConfig {
   maxQualityCap: QualityCapOption;
   autoFailoverEnabled: boolean;
   lockPlayingStream: boolean;
+  watchdogEnabled?: boolean;
+  fastScanEnabled?: boolean;
+  prefetchOnHoverEnabled?: boolean;
   autoPlayOnSelect: boolean;
   defaultMuted: boolean;
   defaultVideoFit?: VideoFitMode;
@@ -182,9 +193,10 @@ export interface PublicSiteConfig {
   hiddenChannelIds: string[];
   featuredChannelIds: string[];
 
-  // Admin-added channels & extra backup servers
+  // Admin-added channels, extra backup servers & per-channel overrides (rename, icon, best player)
   customChannels: CustomChannelEntry[];
   extraServers: Record<string, ExtraServerEntry[]>;
+  channelOverrides?: Record<string, ChannelOverrideEntry>;
 }
 
 export interface AdminSiteConfig extends PublicSiteConfig {

@@ -3,7 +3,9 @@ import {
   Activity,
   ArrowRight,
   CheckCircle2,
+  Clock,
   Cloud,
+  Download,
   Eraser,
   Eye,
   EyeOff,
@@ -13,6 +15,7 @@ import {
   LogOut,
   Move,
   Palette,
+  Pencil,
   Pin,
   Pipette,
   Play,
@@ -31,13 +34,17 @@ import {
   Tv,
   Type,
   Upload,
+  Wand2,
   Wifi,
+  X,
+  Zap,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { BroadcastChannel, BroadcastTopic, PlayerEngineId } from '../types/broadcast';
 import type {
   AccentPreset,
   AdminSiteConfig,
+  ChannelOverrideEntry,
   CrawlerSnapshot,
   CustomChannelEntry,
   ExtraServerEntry,
@@ -57,11 +64,19 @@ import type {
 } from '../types/config';
 import { ACCENT_PALETTES, SITE_TEMPLATES, getAccentPalette } from '../utils/accentTheme';
 import {
+  deleteChannelOverrideFromFirestore,
+  deleteCustomChannelFromFirestore,
+  describeFirestoreErrorAr,
   isVerifiedAdminUser,
   observeAuth,
+  pullFullCloudSnapshotFromFirestore,
+  saveChannelOverrideToFirestore,
+  saveCustomChannelToFirestore,
   saveSiteConfigToFirestore,
   signInWithGoogleAccount,
   signOutFirebase,
+  syncAllChannelOverridesToFirestore,
+  syncAllCustomChannelsToFirestore,
 } from '../firebase';
 import {
   hexToRgb,
@@ -323,7 +338,39 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
   // Firebase Google Auth state for live Firestore cloud sync
   const [fbUser, setFbUser] = useState<User | null>(null);
   const [syncingCloud, setSyncingCloud] = useState(false);
+  const [pullingCloud, setPullingCloud] = useState(false);
+  const [lastCloudSyncAt, setLastCloudSyncAt] = useState<string | null>(null);
+  const [cloudError, setCloudError] = useState<string | null>(null);
   const isCloudAdmin = isVerifiedAdminUser(fbUser);
+
+  // Best-player optimizer script state
+  const [optimizingPlayers, setOptimizingPlayers] = useState(false);
+  const [optimizeSummary, setOptimizeSummary] = useState<{
+    totalEvaluated: number;
+    updatedCount: number;
+    countsByEngine: Record<string, number>;
+    ranAt: string;
+  } | null>(null);
+
+  // Fast silent stream scanner state
+  const [runningFastScan, setRunningFastScan] = useState(false);
+  const [fastScanStats, setFastScanStats] = useState<{
+    scannedChannels: number;
+    healthySources: number;
+    totalSourcesProbed: number;
+    avgLatencyMs: number;
+    lastScanMs: number;
+    lastScanAt: string | null;
+  } | null>(null);
+
+  // Inline per-channel editor state (rename, custom icon upload/URL, best player)
+  const [editingChannel, setEditingChannel] = useState<BroadcastChannel | null>(null);
+  const [editChName, setEditChName] = useState('');
+  const [editChLogoUrl, setEditChLogoUrl] = useState('');
+  const [editChEngine, setEditChEngine] = useState<PlayerEngineId>('auto');
+  const [uploadingChIcon, setUploadingChIcon] = useState(false);
+  const [savingChOverride, setSavingChOverride] = useState(false);
+  const chIconFileInputRef = useRef<HTMLInputElement>(null);
 
   // Background removal studio state
   const [bgSourceDataUrl, setBgSourceDataUrl] = useState<string | null>(null);
@@ -674,6 +721,9 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
         maxQualityCap: config.maxQualityCap,
         autoFailoverEnabled: config.autoFailoverEnabled,
         lockPlayingStream: config.lockPlayingStream,
+        watchdogEnabled: config.watchdogEnabled ?? true,
+        fastScanEnabled: config.fastScanEnabled ?? true,
+        prefetchOnHoverEnabled: config.prefetchOnHoverEnabled ?? true,
         autoPlayOnSelect: config.autoPlayOnSelect,
         defaultMuted: config.defaultMuted,
         defaultVideoFit: config.defaultVideoFit || 'contain',
@@ -711,10 +761,14 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       if (isCloudAdmin) {
         try {
           await saveSiteConfigToFirestore(data.config);
+          setLastCloudSyncAt(new Date().toISOString());
+          setCloudError(null);
           showToast('ok', 'تم الحفظ محلياً ومزامنة قاعدة البيانات السحابية فوراً');
           return;
-        } catch {
-          showToast('err', 'تم الحفظ محلياً، تعذرت المزامنة مع السحابة');
+        } catch (err) {
+          const msg = describeFirestoreErrorAr(err);
+          setCloudError(msg);
+          showToast('err', `تم الحفظ محلياً فقط — ${msg}`);
           return;
         }
       }
@@ -727,29 +781,273 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
   };
 
   const handleCloudGoogleSignIn = async () => {
+    setCloudError(null);
     try {
       const user = await signInWithGoogleAccount();
       setFbUser(user);
       if (isVerifiedAdminUser(user)) {
-        showToast('ok', 'تم ربط حساب المسؤول بقاعدة البيانات السحابية');
+        showToast('ok', 'تم ربط حساب المسؤول بقاعدة البيانات السحابية بنجاح');
       } else {
-        showToast('err', 'تم الدخول لكن هذا الحساب ليس مسؤول قاعدة البيانات المصرّح به');
+        const msg = 'تم الدخول لكن هذا الحساب ليس مسؤول قاعدة البيانات المصرّح به';
+        setCloudError(msg);
+        showToast('err', msg);
       }
-    } catch {
-      showToast('err', 'تعذر تسجيل الدخول عبر Google');
+    } catch (err) {
+      const msg = describeFirestoreErrorAr(err);
+      setCloudError(msg);
+      showToast('err', msg);
     }
   };
 
   const handleCloudPushNow = async () => {
     if (!config) return;
     setSyncingCloud(true);
+    setCloudError(null);
     try {
       await saveSiteConfigToFirestore(config);
-      showToast('ok', 'تمت مزامنة كافة الإعدادات والقوالب مع قاعدة البيانات السحابية');
-    } catch {
-      showToast('err', 'فشلت المزامنة — تأكد من الدخول بحساب المسؤول المصرّح به');
+      const [customCount, overrideCount] = await Promise.all([
+        syncAllCustomChannelsToFirestore(config.customChannels || []),
+        syncAllChannelOverridesToFirestore(config.channelOverrides || {}),
+      ]);
+      setLastCloudSyncAt(new Date().toISOString());
+      showToast(
+        'ok',
+        `تمت مزامنة الإعدادات (${customCount} قناة مخصصة · ${overrideCount} تخصيص قناة) مع قاعدة البيانات السحابية`
+      );
+    } catch (err) {
+      const msg = describeFirestoreErrorAr(err);
+      setCloudError(msg);
+      showToast('err', msg);
     } finally {
       setSyncingCloud(false);
+    }
+  };
+
+  const handleCloudPullNow = async () => {
+    if (!token) return;
+    setPullingCloud(true);
+    setCloudError(null);
+    try {
+      const snapshot = await pullFullCloudSnapshotFromFirestore();
+      const res = await fetch('/api/admin/cloud-pull', {
+        method: 'POST',
+        headers: authHeaders(token),
+        body: JSON.stringify(snapshot),
+      });
+      const data = (await res.json()) as { config?: AdminSiteConfig; error?: string };
+      if (!res.ok || !data.config) {
+        showToast('err', data.error || 'تعذر تطبيق بيانات السحابة محلياً');
+        return;
+      }
+      setConfig(data.config);
+      onConfigUpdated(data.config);
+      setLastCloudSyncAt(new Date().toISOString());
+      showToast(
+        'ok',
+        `تم استيراد أحدث حالة من السحابة (${snapshot.customChannels.length} قناة مخصصة · ${Object.keys(snapshot.channelOverrides).length} تخصيص)`
+      );
+    } catch (err) {
+      const msg = describeFirestoreErrorAr(err);
+      setCloudError(msg);
+      showToast('err', msg);
+    } finally {
+      setPullingCloud(false);
+    }
+  };
+
+  const handleRunBestPlayerOptimizer = async () => {
+    if (!token) return;
+    setOptimizingPlayers(true);
+    try {
+      const res = await fetch('/api/admin/optimize-players', {
+        method: 'POST',
+        headers: authHeaders(token),
+        body: JSON.stringify({ topicId: browseTopicId || 'bein_sport', fetchTopicIfEmpty: true }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        summary?: {
+          totalEvaluated: number;
+          updatedCount: number;
+          countsByEngine: Record<string, number>;
+          ranAt: string;
+        };
+        config?: AdminSiteConfig;
+        error?: string;
+      };
+      if (!res.ok || !data.config || !data.summary) {
+        showToast('err', data.error || 'تعذر تشغيل سكريبت تحسين المشغلات');
+        return;
+      }
+      setConfig(data.config);
+      onConfigUpdated(data.config);
+      setOptimizeSummary(data.summary);
+
+      // Immediately refresh browse list badges
+      setBrowseChannels((prev) =>
+        prev.map((ch) => {
+          const ov = data.config?.channelOverrides?.[ch.id];
+          return ov?.preferredEngine ? { ...ch, preferredEngine: ov.preferredEngine } : ch;
+        })
+      );
+
+      if (isCloudAdmin && data.config.channelOverrides) {
+        try {
+          await syncAllChannelOverridesToFirestore(data.config.channelOverrides);
+          setLastCloudSyncAt(new Date().toISOString());
+          setCloudError(null);
+        } catch (err) {
+          setCloudError(describeFirestoreErrorAr(err));
+        }
+      }
+      showToast(
+        'ok',
+        `تم فحص ${data.summary.totalEvaluated} قناة وضبط أفضل مشغل لكل قناة تلقائياً`
+      );
+    } catch {
+      showToast('err', 'حدث خطأ أثناء تشغيل سكريبت تحسين المشغلات');
+    } finally {
+      setOptimizingPlayers(false);
+    }
+  };
+
+  const openEditChannel = (ch: BroadcastChannel) => {
+    const ov = config?.channelOverrides?.[ch.id];
+    setEditingChannel(ch);
+    setEditChName(ov?.name || ch.name);
+    setEditChLogoUrl(ov?.logoUrl !== undefined ? ov.logoUrl : ch.logoUrl || '');
+    setEditChEngine(ov?.preferredEngine || ch.preferredEngine || 'auto');
+  };
+
+  const handleUploadChannelIcon = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !token) return;
+    if (file.size > 2 * 1024 * 1024) {
+      showToast('err', 'حجم الصورة يجب أن يكون أقل من 2 ميجابايت');
+      return;
+    }
+    setUploadingChIcon(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('read_failed'));
+        reader.readAsDataURL(file);
+      });
+      const res = await fetch('/api/admin/upload-logo', {
+        method: 'POST',
+        headers: authHeaders(token),
+        body: JSON.stringify({ dataUrl }),
+      });
+      const data = (await res.json()) as { url?: string; error?: string };
+      if (!res.ok || !data.url) {
+        showToast('err', data.error || 'تعذر رفع أيقونة القناة');
+        return;
+      }
+      setEditChLogoUrl(data.url);
+      showToast('ok', 'تم رفع أيقونة القناة — اضغط حفظ التعديل لتطبيقها');
+    } catch {
+      showToast('err', 'حدث خطأ أثناء قراءة أو رفع الصورة');
+    } finally {
+      setUploadingChIcon(false);
+    }
+  };
+
+  const handleSaveChannelOverride = async () => {
+    if (!token || !editingChannel) return;
+    setSavingChOverride(true);
+    try {
+      const payload: Partial<ChannelOverrideEntry> = {
+        name: editChName.trim(),
+        logoUrl: editChLogoUrl.trim(),
+        preferredEngine: editChEngine,
+      };
+      const res = await fetch(
+        `/api/admin/channel-override/${encodeURIComponent(editingChannel.id)}`,
+        {
+          method: 'PUT',
+          headers: authHeaders(token),
+          body: JSON.stringify(payload),
+        }
+      );
+      const data = (await res.json()) as {
+        override?: ChannelOverrideEntry;
+        config?: AdminSiteConfig;
+        error?: string;
+      };
+      if (!res.ok || !data.config || !data.override) {
+        showToast('err', data.error || 'تعذر حفظ تعديل القناة');
+        return;
+      }
+      setConfig(data.config);
+      onConfigUpdated(data.config);
+      setBrowseChannels((prev) =>
+        prev.map((ch) =>
+          ch.id === editingChannel.id
+            ? {
+                ...ch,
+                name: data.override?.name || ch.name,
+                logoUrl:
+                  data.override?.logoUrl !== undefined && data.override.logoUrl
+                    ? data.override.logoUrl
+                    : ch.logoUrl,
+                preferredEngine: data.override?.preferredEngine || ch.preferredEngine,
+              }
+            : ch
+        )
+      );
+
+      if (isCloudAdmin) {
+        try {
+          await saveChannelOverrideToFirestore(data.override);
+          setLastCloudSyncAt(new Date().toISOString());
+          setCloudError(null);
+          showToast('ok', 'تم حفظ القناة ومزامنتها فوراً مع قاعدة البيانات السحابية');
+        } catch (err) {
+          const msg = describeFirestoreErrorAr(err);
+          setCloudError(msg);
+          showToast('err', `تم الحفظ محلياً فقط — ${msg}`);
+        }
+      } else {
+        showToast('ok', 'تم تحديث اسم القناة وأيقونتها ومشغلها المفضل بنجاح');
+      }
+      setEditingChannel(null);
+    } catch {
+      showToast('err', 'حدث خطأ أثناء حفظ تعديل القناة');
+    } finally {
+      setSavingChOverride(false);
+    }
+  };
+
+  const handleResetChannelOverride = async (channelId: string) => {
+    if (!token) return;
+    setSavingChOverride(true);
+    try {
+      const res = await fetch(`/api/admin/channel-override/${encodeURIComponent(channelId)}`, {
+        method: 'DELETE',
+        headers: authHeaders(token),
+      });
+      const data = (await res.json()) as { config?: AdminSiteConfig; error?: string };
+      if (res.ok && data.config) {
+        setConfig(data.config);
+        onConfigUpdated(data.config);
+        if (isCloudAdmin) {
+          try {
+            await deleteChannelOverrideFromFirestore(channelId);
+          } catch (err) {
+            setCloudError(describeFirestoreErrorAr(err));
+          }
+        }
+        showToast('ok', 'تمت إعادة القناة لإعداداتها الافتراضية');
+        setEditingChannel(null);
+      } else {
+        showToast('err', data.error || 'لا توجد تعديلات مخصصة لإزالتها');
+      }
+    } catch {
+      showToast('err', 'تعذر إعادة ضبط القناة');
+    } finally {
+      setSavingChOverride(false);
     }
   };
 
@@ -767,6 +1065,40 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       }
     } catch {
       showToast('err', 'تعذر تشغيل الزاحف');
+    }
+  };
+
+  const handleRunFastScan = async () => {
+    if (!token || runningFastScan) return;
+    setRunningFastScan(true);
+    try {
+      const res = await fetch('/api/admin/fast-scan', {
+        method: 'POST',
+        headers: authHeaders(token),
+      });
+      const data = (await res.json()) as {
+        fastScan?: {
+          scannedChannels: number;
+          healthySources: number;
+          totalSourcesProbed: number;
+          avgLatencyMs: number;
+          lastScanMs: number;
+          lastScanAt: string | null;
+        };
+      };
+      if (data.fastScan) {
+        setFastScanStats(data.fastScan);
+        showToast(
+          'ok',
+          `اكتمل الفحص السريع: ${data.fastScan.healthySources} سيرفر سليم · متوسط ${data.fastScan.avgLatencyMs}ms`
+        );
+      } else {
+        showToast('err', 'لم يرجع الفاحص نتائج');
+      }
+    } catch {
+      showToast('err', 'تعذر تشغيل الفحص السريع للسيرفرات');
+    } finally {
+      setRunningFastScan(false);
     }
   };
 
@@ -814,13 +1146,25 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
         headers: authHeaders(token),
         body: JSON.stringify(body),
       });
-      const data = (await res.json()) as { config?: AdminSiteConfig; error?: string };
+      const data = (await res.json()) as {
+        channel?: CustomChannelEntry;
+        config?: AdminSiteConfig;
+        error?: string;
+      };
       if (!res.ok || !data.config) {
         showToast('err', data.error || 'تعذر إضافة القناة');
         return;
       }
       setConfig(data.config);
       onConfigUpdated(data.config);
+      if (isCloudAdmin && data.channel) {
+        try {
+          await saveCustomChannelToFirestore(data.channel);
+          setLastCloudSyncAt(new Date().toISOString());
+        } catch (err) {
+          setCloudError(describeFirestoreErrorAr(err));
+        }
+      }
       setChName('');
       setChLogoUrl('');
       setChServerUrl('');
@@ -843,6 +1187,13 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       if (res.ok && data.config) {
         setConfig(data.config);
         onConfigUpdated(data.config);
+        if (isCloudAdmin) {
+          try {
+            await deleteCustomChannelFromFirestore(id);
+          } catch (err) {
+            setCloudError(describeFirestoreErrorAr(err));
+          }
+        }
         showToast('ok', 'تم حذف القناة المخصصة');
       }
     } catch {
@@ -1362,6 +1713,15 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                 </button>
                 <button
                   type="button"
+                  onClick={() => void handleRunFastScan()}
+                  disabled={runningFastScan}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/30 bg-emerald-500/15 px-3.5 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-60"
+                >
+                  <Zap className={`h-3.5 w-3.5 ${runningFastScan ? 'animate-pulse' : ''}`} />
+                  <span>{runningFastScan ? 'جارٍ الفحص السريع...' : 'فحص وترتيب الأسرع'}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => void handleRunCrawler()}
                   disabled={crawler?.running}
                   className={`inline-flex items-center gap-1.5 rounded-xl ${accent.solidBg} ${accent.solidHover} px-4 py-2 text-xs font-extrabold text-white disabled:opacity-60`}
@@ -1371,6 +1731,19 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                 </button>
               </div>
             </div>
+
+            {fastScanStats && (
+              <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-emerald-400/20 bg-emerald-500/[0.06] px-4 py-2.5 text-xs text-emerald-100">
+                <span className="font-bold">نتيجة الفحص السريع:</span>
+                <span className="font-mono-num">{fastScanStats.scannedChannels} قناة</span>
+                <span>·</span>
+                <span className="font-mono-num text-emerald-300">{fastScanStats.healthySources} / {fastScanStats.totalSourcesProbed} سيرفر سليم</span>
+                <span>·</span>
+                <span className="font-mono-num">متوسط الاستجابة {fastScanStats.avgLatencyMs}ms</span>
+                <span>·</span>
+                <span className="font-mono-num text-slate-300">الزمن الكلي {(fastScanStats.lastScanMs / 1000).toFixed(2)}s</span>
+              </div>
+            )}
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="rounded-2xl border border-white/10 bg-[#0F111E] p-4">
@@ -1399,56 +1772,127 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
               </div>
             </div>
 
-            {/* Cloud Firestore Real-Time Database Card */}
-            <div className="rounded-2xl border border-emerald-400/20 bg-emerald-500/[0.06] p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-start gap-3 min-w-0">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300">
-                  <Cloud className="h-5 w-5" />
-                </div>
-                <div className="min-w-0">
-                  <h3 className="text-sm font-extrabold text-white">
-                    قاعدة البيانات السحابية الحقيقية (Firestore)
-                  </h3>
-                  <p className="text-xs text-slate-300 mt-0.5">
-                    {isCloudAdmin
-                      ? `متصل بحساب المسؤول (${fbUser?.email}) — يتم حفظ ومزامنة التعديلات لحظياً`
-                      : fbUser
-                        ? `تم تسجيل الدخول بـ (${fbUser.email}) — غير مصرّح له بالكتابة على الإعدادات`
-                        : 'اربط حساب Google المسؤول لتفعيل المزامنة السحابية الفورية لجميع المشغلات والأجهزة'}
-                  </p>
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {!fbUser ? (
-                  <button
-                    type="button"
-                    onClick={() => void handleCloudGoogleSignIn()}
-                    className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-emerald-500 transition-colors"
-                  >
-                    ربط حساب Google المسؤول
-                  </button>
-                ) : (
-                  <>
-                    {isCloudAdmin && (
-                      <button
-                        type="button"
-                        disabled={syncingCloud}
-                        onClick={() => void handleCloudPushNow()}
-                        className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-emerald-500 disabled:opacity-60"
-                      >
-                        {syncingCloud ? 'جارٍ المزامنة...' : 'مزامنة الإعدادات الآن'}
-                      </button>
+            {/* Cloud Firestore Real-Time Two-Way Sync Card */}
+            <div className="rounded-2xl border border-emerald-400/20 bg-emerald-500/[0.06] p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300">
+                    <Cloud className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-extrabold text-white">
+                      قاعدة البيانات السحابية الحقيقية (Firestore — مزامنة ثنائية الاتجاه)
+                    </h3>
+                    <p className="text-xs text-slate-300 mt-0.5">
+                      {isCloudAdmin
+                        ? `متصل بحساب المسؤول (${fbUser?.email}) · قنوات مخصصة: ${(config.customChannels || []).length} · تخصيصات قنوات: ${Object.keys(config.channelOverrides || {}).length}`
+                        : fbUser
+                          ? `تم تسجيل الدخول بـ (${fbUser.email}) — غير مصرّح له بالكتابة على الإعدادات`
+                          : 'اربط حساب Google المسؤول لتفعيل المزامنة السحابية الكاملة لجميع القنوات والإعدادات والمشغلات'}
+                    </p>
+                    {lastCloudSyncAt && (
+                      <p className="mt-1 flex items-center gap-1 text-[11px] text-emerald-300/90">
+                        <Clock className="h-3 w-3" />
+                        <span>آخر مزامنة ناجحة: {new Date(lastCloudSyncAt).toLocaleTimeString('ar')}</span>
+                      </p>
                     )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {!fbUser ? (
                     <button
                       type="button"
-                      onClick={() => void signOutFirebase()}
-                      className="rounded-xl border border-white/15 bg-white/8 px-3 py-2 text-xs font-bold text-slate-200 hover:bg-white/15"
+                      onClick={() => void handleCloudGoogleSignIn()}
+                      className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-emerald-500 transition-colors"
                     >
-                      فصل Google
+                      ربط حساب Google المسؤول
                     </button>
-                  </>
-                )}
+                  ) : (
+                    <>
+                      {isCloudAdmin && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={syncingCloud}
+                            onClick={() => void handleCloudPushNow()}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-emerald-500 disabled:opacity-60"
+                          >
+                            <Upload className={`h-3.5 w-3.5 ${syncingCloud ? 'animate-pulse' : ''}`} />
+                            <span>{syncingCloud ? 'جارٍ الرفع...' : 'رفع ومزامنة الكل'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={pullingCloud}
+                            onClick={() => void handleCloudPullNow()}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/30 bg-emerald-500/15 px-3.5 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-60"
+                          >
+                            <Download className={`h-3.5 w-3.5 ${pullingCloud ? 'animate-pulse' : ''}`} />
+                            <span>{pullingCloud ? 'جارٍ الاستيراد...' : 'استيراد من السحابة'}</span>
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void signOutFirebase()}
+                        className="rounded-xl border border-white/15 bg-white/8 px-3 py-2 text-xs font-bold text-slate-200 hover:bg-white/15"
+                      >
+                        فصل Google
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
+              {cloudError && (
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                  {cloudError}
+                </div>
+              )}
+            </div>
+
+            {/* Best-Player Auto Optimizer Script Card */}
+            <div className="rounded-2xl border border-violet-400/20 bg-violet-500/[0.07] p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-500/20 text-violet-300">
+                    <Wand2 className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-extrabold text-white">
+                      سكريبت ضبط أفضل مشغل لكل قناة تلقائياً
+                    </h3>
+                    <p className="text-xs text-slate-300 mt-0.5">
+                      يفحص جميع سيرفرات كل قناة (DASH/ClearKey ← Shaka، HLS ← HLS.js، إذاعة/مباشر ← HTML5، إطار مضمّن ← Embed) ويعتمد المشغل الأنسب تلقائياً.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={optimizingPlayers}
+                  onClick={() => void handleRunBestPlayerOptimizer()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-violet-500 disabled:opacity-60 shrink-0"
+                >
+                  <Wand2 className={`h-3.5 w-3.5 ${optimizingPlayers ? 'animate-spin' : ''}`} />
+                  <span>{optimizingPlayers ? 'جارٍ الفحص والضبط...' : 'تشغيل تحسين المشغلات الآن'}</span>
+                </button>
+              </div>
+              {optimizeSummary && (
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                  <span className="rounded-lg border border-white/10 bg-black/30 px-2.5 py-1 font-bold text-slate-200">
+                    تم فحص: <span className="font-mono-num text-white">{optimizeSummary.totalEvaluated}</span> قناة
+                  </span>
+                  <span className="rounded-lg border border-emerald-400/20 bg-emerald-500/10 px-2.5 py-1 font-bold text-emerald-200">
+                    تحديثات جديدة: <span className="font-mono-num">{optimizeSummary.updatedCount}</span>
+                  </span>
+                  {Object.entries(optimizeSummary.countsByEngine).map(([eng, count]) => (
+                    <span
+                      key={eng}
+                      className="rounded-lg border border-violet-400/25 bg-violet-500/10 px-2.5 py-1 font-mono-num font-bold text-violet-200"
+                    >
+                      {eng}: {count}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="rounded-2xl border border-white/10 bg-[#0F111E] p-5 space-y-4">
@@ -3082,6 +3526,42 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
               <label className="inline-flex items-center gap-2.5 cursor-pointer">
                 <input
                   type="checkbox"
+                  checked={config.watchdogEnabled ?? true}
+                  onChange={(e) => setConfig({ ...config, watchdogEnabled: e.target.checked })}
+                  className="h-4 w-4 accent-violet-500"
+                />
+                <span className="font-bold text-slate-200">
+                  تفعيل الحارس الصامت لمنع تجمّد البث أثناء المشاهدة (انتقال تلقائي للأسرع)
+                </span>
+              </label>
+
+              <label className="inline-flex items-center gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.fastScanEnabled ?? true}
+                  onChange={(e) => setConfig({ ...config, fastScanEnabled: e.target.checked })}
+                  className="h-4 w-4 accent-violet-500"
+                />
+                <span className="font-bold text-slate-200">
+                  تفعيل الفحص المتوازي السريع وترتيب السيرفرات حسب أقل تأخير
+                </span>
+              </label>
+
+              <label className="inline-flex items-center gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.prefetchOnHoverEnabled ?? true}
+                  onChange={(e) => setConfig({ ...config, prefetchOnHoverEnabled: e.target.checked })}
+                  className="h-4 w-4 accent-violet-500"
+                />
+                <span className="font-bold text-slate-200">
+                  تجهيز وتحميل مسبق صامت للقناة عند تمرير المؤشر أو التركيز لفتح فوري
+                </span>
+              </label>
+
+              <label className="inline-flex items-center gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
                   checked={config.defaultMuted}
                   onChange={(e) => setConfig({ ...config, defaultMuted: e.target.checked })}
                   className="h-4 w-4 accent-violet-500"
@@ -3313,16 +3793,27 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                     محذوف/مخفي حالياً: {config.hiddenChannelIds.length} قناة
                   </p>
                 </div>
-                {config.hiddenChannelIds.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setConfig({ ...config, hiddenChannelIds: [] })}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/6 px-3 py-1.5 text-xs font-bold text-slate-200 hover:bg-white/12"
+                    disabled={optimizingPlayers}
+                    onClick={() => void handleRunBestPlayerOptimizer()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-violet-400/30 bg-violet-500/15 px-3 py-1.5 text-xs font-bold text-violet-200 hover:bg-violet-500/25 disabled:opacity-60"
                   >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    <span>استعادة كل القنوات</span>
+                    <Wand2 className={`h-3.5 w-3.5 ${optimizingPlayers ? 'animate-spin' : ''}`} />
+                    <span>{optimizingPlayers ? 'جارٍ التحسين...' : 'ضبط أفضل مشغل لكل قناة'}</span>
                   </button>
-                )}
+                  {config.hiddenChannelIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setConfig({ ...config, hiddenChannelIds: [] })}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/6 px-3 py-1.5 text-xs font-bold text-slate-200 hover:bg-white/12"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>استعادة كل القنوات</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -3355,6 +3846,133 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                 </label>
               </div>
 
+              {/* Inline Channel Editor (Rename + Custom Icon Upload/URL + Preferred Best Player) */}
+              {editingChannel && (
+                <div className="rounded-2xl border border-violet-400/35 bg-[#131528] p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Pencil className="h-4 w-4 text-violet-300 shrink-0" />
+                      <h4 className="text-xs sm:text-sm font-extrabold text-white truncate">
+                        تعديل القناة: {editingChannel.name}
+                      </h4>
+                      <span className="hidden sm:inline font-mono-num text-[10px] text-slate-400">
+                        {editingChannel.id}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setEditingChannel(null)}
+                      className="rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-white"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                    <label className="space-y-1.5">
+                      <span className="font-bold text-slate-300">اسم القناة الجديد</span>
+                      <input
+                        type="text"
+                        value={editChName}
+                        onChange={(e) => setEditChName(e.target.value)}
+                        placeholder="أدخل اسم القناة"
+                        className="w-full rounded-xl border border-white/12 bg-[#080910] px-3 py-2 text-white"
+                      />
+                    </label>
+
+                    <label className="space-y-1.5">
+                      <span className="font-bold text-slate-300">أفضل مشغل للقناة</span>
+                      <select
+                        value={editChEngine}
+                        onChange={(e) => setEditChEngine(e.target.value as PlayerEngineId)}
+                        className="w-full rounded-xl border border-white/12 bg-[#080910] px-3 py-2 text-white"
+                      >
+                        <option value="auto">تلقائي ذكي</option>
+                        <option value="hlsjs">HLS.js (الأفضل لـ HLS)</option>
+                        <option value="shaka">Shaka Player (الأفضل لـ DASH/ClearKey)</option>
+                        <option value="clappr">Clappr</option>
+                        <option value="html5">HTML5 مباشر</option>
+                        <option value="webplayer">مشغل الويب</option>
+                        <option value="embed">إطار مضمّن (Embed)</option>
+                      </select>
+                    </label>
+
+                    <div className="space-y-1.5">
+                      <span className="font-bold text-slate-300 block">أيقونة القناة (رابط أو رفع صورة)</span>
+                      <div className="flex items-center gap-2">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/12 bg-black/40">
+                          {editChLogoUrl ? (
+                            <img
+                              src={editChLogoUrl}
+                              alt=""
+                              className="h-full w-full object-contain"
+                            />
+                          ) : (
+                            <ImageIcon className="h-4 w-4 text-slate-500" />
+                          )}
+                        </div>
+                        <input
+                          type="text"
+                          dir="ltr"
+                          value={editChLogoUrl}
+                          onChange={(e) => setEditChLogoUrl(e.target.value)}
+                          placeholder="https://... أو ارفع صورة"
+                          className="min-w-0 flex-1 rounded-xl border border-white/12 bg-[#080910] px-3 py-2 text-left text-white"
+                        />
+                        <input
+                          ref={chIconFileInputRef}
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif"
+                          onChange={(e) => void handleUploadChannelIcon(e)}
+                          className="hidden"
+                        />
+                        <button
+                          type="button"
+                          disabled={uploadingChIcon}
+                          onClick={() => chIconFileInputRef.current?.click()}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-white/10 px-2.5 py-2 text-[11px] font-bold text-white hover:bg-white/20 disabled:opacity-60"
+                        >
+                          <Upload className="h-3.5 w-3.5" />
+                          <span>{uploadingChIcon ? '...' : 'رفع'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={savingChOverride}
+                        onClick={() => void handleSaveChannelOverride()}
+                        className={`inline-flex items-center gap-1.5 rounded-xl ${accent.solidBg} ${accent.solidHover} px-4 py-2 text-xs font-extrabold text-white disabled:opacity-60`}
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        <span>{savingChOverride ? 'جارٍ الحفظ...' : 'حفظ تعديل القناة'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingChannel(null)}
+                        className="rounded-xl border border-white/15 bg-white/6 px-3 py-2 text-xs font-bold text-slate-200 hover:bg-white/12"
+                      >
+                        إلغاء
+                      </button>
+                    </div>
+                    {config.channelOverrides?.[editingChannel.id] && (
+                      <button
+                        type="button"
+                        disabled={savingChOverride}
+                        onClick={() => void handleResetChannelOverride(editingChannel.id)}
+                        className="inline-flex items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-bold text-rose-200 hover:bg-rose-500/20"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>إعادة للافتراضي</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {loadingBrowseChannels ? (
                 <div className="py-6 text-center text-xs text-slate-400">
                   جارٍ تحميل قنوات القسم...
@@ -3364,38 +3982,59 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                   لا توجد قنوات مطابقة في هذا القسم.
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-80 overflow-y-auto pt-1">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-96 overflow-y-auto pt-1">
                   {filteredBrowseChannels.map((ch) => {
                     const isHidden = config.hiddenChannelIds.includes(ch.id);
                     const isFeatured = config.featuredChannelIds.includes(ch.id);
+                    const ov = config.channelOverrides?.[ch.id];
+                    const displayName = ov?.name || ch.name;
+                    const displayLogo = ov?.logoUrl || ch.logoUrl;
+                    const assignedEngine = ov?.preferredEngine || ch.preferredEngine;
                     return (
                       <div
                         key={ch.id}
                         className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
-                          isHidden
-                            ? 'border-rose-500/25 bg-rose-500/[0.06] opacity-75'
-                            : 'border-white/10 bg-white/[0.04]'
+                          editingChannel?.id === ch.id
+                            ? 'border-violet-400/70 bg-violet-500/15'
+                            : isHidden
+                              ? 'border-rose-500/25 bg-rose-500/[0.06] opacity-75'
+                              : 'border-white/10 bg-white/[0.04]'
                         }`}
                       >
                         <div className="flex items-center gap-2 min-w-0">
-                          {ch.logoUrl ? (
+                          {displayLogo ? (
                             <img
-                              src={ch.logoUrl}
+                              src={displayLogo}
                               alt=""
-                              className="h-6 w-6 rounded object-contain bg-black/40 shrink-0"
+                              className="h-7 w-7 rounded object-contain bg-black/40 shrink-0"
                             />
                           ) : (
                             <Tv className="h-4 w-4 text-slate-400 shrink-0" />
                           )}
-                          <span
-                            className={`truncate font-bold ${
-                              isHidden ? 'line-through text-rose-200' : 'text-slate-100'
-                            }`}
-                          >
-                            {ch.name}
-                          </span>
+                          <div className="min-w-0">
+                            <span
+                              className={`block truncate font-bold ${
+                                isHidden ? 'line-through text-rose-200' : 'text-slate-100'
+                              }`}
+                            >
+                              {displayName}
+                            </span>
+                            {assignedEngine && assignedEngine !== 'auto' && (
+                              <span className="font-mono-num text-[10px] text-violet-300">
+                                {assignedEngine}
+                              </span>
+                            )}
+                          </div>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            title="تعديل الاسم والأيقونة والمشغل"
+                            onClick={() => openEditChannel(ch)}
+                            className="rounded-lg bg-violet-500/15 p-1.5 text-violet-200 hover:bg-violet-500/30"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
                           <button
                             type="button"
                             title={isFeatured ? 'إلغاء التمييز' : 'تمييز القناة'}

@@ -5,15 +5,15 @@
     "siteSubtitle": "بث مباشر فائق الجودة للرياضة والقنوات التلفزيونية والإذاعية حتى دقة 4K",
     "copyrightText": "© 2027 ميمي - MEMI · جميع الحقوق محفوظة",
     "logoUrl": "/assets/aistudio/file_00000000eea88210839f71284307351e_f7aa0987.png",
-    "splashEnabled": true,
+    "splashEnabled": false,
     "splashPosterUrl": "/src/assets/images/memi_channels_poster_1797448220605.jpg",
     "splashDurationMs": 2600,
     "heroTitle": "بث مباشر بلا انقطاع",
     "heroSubtitle": "تغطية شاملة لقنوات beIN Sports وكافة الباقات العربية والعالمية مع تكيّف تلقائي للجودة.",
-    "siteTemplate": "android-tv",
+    "siteTemplate": "tod-cinema",
     "accentPreset": "violet",
     "motionEnabled": true,
-    "watermarkEnabled": true,
+    "watermarkEnabled": false,
     "watermarkUrl": "/assets/aistudio/file_00000000eea88210839f71284307351e_f7aa0987.png",
     "watermarkPosition": "top-right",
     "watermarkX": 93,
@@ -57,6 +57,9 @@
     "maxQualityCap": "auto",
     "autoFailoverEnabled": true,
     "lockPlayingStream": true,
+    "watchdogEnabled": true,
+    "fastScanEnabled": true,
+    "prefetchOnHoverEnabled": true,
     "autoPlayOnSelect": true,
     "defaultMuted": false,
     "defaultVideoFit": "contain",
@@ -77,7 +80,6 @@
     "pinnedTopicIds": [
       "bein_sport",
       "bein_entir",
-      "live_matches",
       "arabic_sport",
       "hot_now"
     ],
@@ -89,7 +91,189 @@
       "live_tv_beinsport3"
     ],
     "customChannels": [],
-    "extraServers": {}
+    "extraServers": {},
+    "channelOverrides": {
+      "live_tv_beinsportnews": {
+        "channelId": "live_tv_beinsportnews",
+        "preferredEngine": "embed",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsport3": {
+        "channelId": "live_tv_beinsport3",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsport2": {
+        "channelId": "live_tv_beinsport2",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsport5": {
+        "channelId": "live_tv_beinsport5",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsport6": {
+        "channelId": "live_tv_beinsport6",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsport4": {
+        "channelId": "live_tv_beinsport4",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsport7": {
+        "channelId": "live_tv_beinsport7",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsport9": {
+        "channelId": "live_tv_beinsport9",
+        "preferredEngine": "embed",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsport11": {
+        "channelId": "live_tv_beinsport11",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsport12": {
+        "channelId": "live_tv_beinsport12",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsport13": {
+        "channelId": "live_tv_beinsport13",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsport14": {
+        "channelId": "live_tv_beinsport14",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsportfr2": {
+        "channelId": "live_tv_beinsportfr2",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsportfr1": {
+        "channelId": "live_tv_beinsportfr1",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsport8": {
+        "channelId": "live_tv_beinsport8",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsportfr3": {
+        "channelId": "live_tv_beinsportfr3",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsporttr3": {
+        "channelId": "live_tv_beinsporttr3",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsporttr2": {
+        "channelId": "live_tv_beinsporttr2",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsporttr1": {
+        "channelId": "live_tv_beinsporttr1",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsportxtra2": {
+        "channelId": "live_tv_beinsportxtra2",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsportxtra1": {
+        "channelId": "live_tv_beinsportxtra1",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsporttr4": {
+        "channelId": "live_tv_beinsporttr4",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsportopen": {
+        "channelId": "live_tv_beinsportopen",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_panel_3c6d41d177d13945027a50fd6be7a41a": {
+        "channelId": "live_tv_panel_3c6d41d177d13945027a50fd6be7a41a",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_panel_9462cebc379e24e0387c6d1c8866c6a3": {
+        "channelId": "live_tv_panel_9462cebc379e24e0387c6d1c8866c6a3",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_panel_e790533f5071ef5ee53001274a5ac303": {
+        "channelId": "live_tv_panel_e790533f5071ef5ee53001274a5ac303",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_panel_8d95662e0a3b545136b3c6cdf3be1e83": {
+        "channelId": "live_tv_panel_8d95662e0a3b545136b3c6cdf3be1e83",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_panel_080bc830f62d676511d028da2efbcd08": {
+        "channelId": "live_tv_panel_080bc830f62d676511d028da2efbcd08",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_panel_7f900c733795575262ed6935733f5fc4": {
+        "channelId": "live_tv_panel_7f900c733795575262ed6935733f5fc4",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_panel_8bee15884adb40d5c03865a109f31be1": {
+        "channelId": "live_tv_panel_8bee15884adb40d5c03865a109f31be1",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsport1max": {
+        "channelId": "live_tv_beinsport1max",
+        "preferredEngine": "shaka",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_sportalfajer1": {
+        "channelId": "live_tv_sportalfajer1",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_sportalfajer2": {
+        "channelId": "live_tv_sportalfajer2",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_sportalfajer3": {
+        "channelId": "live_tv_sportalfajer3",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsport2max": {
+        "channelId": "live_tv_beinsport2max",
+        "preferredEngine": "shaka",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      },
+      "live_tv_beinsport1": {
+        "channelId": "live_tv_beinsport1",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-19T08:20:58.089Z"
+      }
+    }
   },
   "auth": {
     "username": "meme",
@@ -97,5 +281,5 @@
     "passwordHash": "a773bd22c17f97282f66d1815c20477fc582d69c31bd6ea9254651fec0888d636830ba666eeefa438eb514467fd1f365000d1cb978755884d17bdd8105af0281",
     "customSet": false
   },
-  "updatedAt": "2026-12-18T21:33:51.247Z"
+  "updatedAt": "2026-12-19T08:51:13.614Z"
 }

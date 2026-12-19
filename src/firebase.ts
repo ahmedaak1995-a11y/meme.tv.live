@@ -17,11 +17,12 @@ import {
   onSnapshot,
   serverTimestamp,
   setDoc,
+  writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
-import type { BroadcastChannel } from './types/broadcast';
-import type { PublicSiteConfig } from './types/config';
+import type { BroadcastChannel, PlayerEngineId } from './types/broadcast';
+import type { ChannelOverrideEntry, CustomChannelEntry, PublicSiteConfig } from './types/config';
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -86,6 +87,27 @@ export function handleFirestoreError(
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   return errInfo;
+}
+
+export function describeFirestoreErrorAr(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  const lower = raw.toLowerCase();
+  if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
+    return 'صلاحية الكتابة مرفوضة: تأكد من تسجيل الدخول بحساب Google المسؤول المعتمد (' + BOOTSTRAP_ADMIN_EMAIL + ')';
+  }
+  if (lower.includes('unauthenticated')) {
+    return 'انتهت جلسة Google — أعد تسجيل الدخول بحساب المسؤول';
+  }
+  if (lower.includes('offline') || lower.includes('unavailable')) {
+    return 'تعذر الوصول إلى قاعدة البيانات السحابية — تحقق من الاتصال بالإنترنت';
+  }
+  if (lower.includes('invalid-argument') || lower.includes('exceeds')) {
+    return 'أحد الحقول غير مطابق لقواعد التحقق في قاعدة البيانات — راجع القيم والروابط';
+  }
+  if (lower.includes('resource-exhausted') || lower.includes('quota')) {
+    return 'تم الوصول للحد المؤقت لطلبات قاعدة البيانات السحابية — حاول بعد قليل';
+  }
+  return `خطأ في المزامنة السحابية: ${raw.slice(0, 140)}`;
 }
 
 export async function testFirestoreConnection(): Promise<boolean> {
@@ -213,6 +235,9 @@ export function subscribeSiteConfig(
       assign('maxQualityCap', data.maxQualityCap);
       assign('autoFailoverEnabled', data.autoFailoverEnabled);
       assign('lockPlayingStream', data.lockPlayingStream);
+      assign('watchdogEnabled', data.watchdogEnabled);
+      assign('fastScanEnabled', data.fastScanEnabled);
+      assign('prefetchOnHoverEnabled', data.prefetchOnHoverEnabled);
       assign('autoPlayOnSelect', data.autoPlayOnSelect);
       assign('defaultMuted', data.defaultMuted);
       assign('defaultVideoFit', data.defaultVideoFit);
@@ -325,6 +350,9 @@ export async function saveSiteConfigToFirestore(cfg: PublicSiteConfig): Promise<
     maxQualityCap: cfg.maxQualityCap || 'auto',
     autoFailoverEnabled: Boolean(cfg.autoFailoverEnabled),
     lockPlayingStream: cfg.lockPlayingStream ?? true,
+    watchdogEnabled: cfg.watchdogEnabled ?? true,
+    fastScanEnabled: cfg.fastScanEnabled ?? true,
+    prefetchOnHoverEnabled: cfg.prefetchOnHoverEnabled ?? true,
     autoPlayOnSelect: cfg.autoPlayOnSelect ?? true,
     defaultMuted: Boolean(cfg.defaultMuted),
     defaultVideoFit: cfg.defaultVideoFit || 'contain',
@@ -355,6 +383,316 @@ export async function saveSiteConfigToFirestore(cfg: PublicSiteConfig): Promise<
     await setDoc(ref, payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'siteConfig/main');
+    throw err;
+  }
+}
+
+const VALID_ENGINES_LIST: PlayerEngineId[] = [
+  'auto',
+  'hlsjs',
+  'shaka',
+  'clappr',
+  'html5',
+  'webplayer',
+  'embed',
+];
+
+function sanitizeEngine(val: unknown): PlayerEngineId | undefined {
+  return typeof val === 'string' && VALID_ENGINES_LIST.includes(val as PlayerEngineId)
+    ? (val as PlayerEngineId)
+    : undefined;
+}
+
+function safeDocIdForOverride(id: string): string {
+  return String(id || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .slice(0, 120);
+}
+
+/**
+ * Subscribe in real time to all admin channel overrides (custom name, icon, best player).
+ */
+export function subscribeChannelOverrides(
+  onUpdate: (overrides: Record<string, ChannelOverrideEntry>) => void
+): Unsubscribe {
+  const colRef = collection(db, 'channelOverrides');
+  return onSnapshot(
+    colRef,
+    (snap) => {
+      const map: Record<string, ChannelOverrideEntry> = {};
+      snap.docs.forEach((d) => {
+        const data = d.data() as Record<string, unknown>;
+        const channelId = typeof data.channelId === 'string' ? data.channelId : d.id;
+        const entry: ChannelOverrideEntry = { channelId };
+        if (typeof data.name === 'string' && data.name.trim()) {
+          entry.name = data.name.trim();
+        }
+        if (typeof data.logoUrl === 'string' && data.logoUrl.trim()) {
+          entry.logoUrl = data.logoUrl.trim();
+        }
+        const eng = sanitizeEngine(data.preferredEngine);
+        if (eng) entry.preferredEngine = eng;
+        map[channelId] = entry;
+      });
+      onUpdate(map);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'channelOverrides');
+    }
+  );
+}
+
+/**
+ * Save a single channel override (name, icon URL, preferredEngine) to Firestore.
+ */
+export async function saveChannelOverrideToFirestore(
+  override: ChannelOverrideEntry
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('يجب تسجيل الدخول بحساب Google المسؤول للمزامنة السحابية');
+  const safeId = safeDocIdForOverride(override.channelId);
+  if (safeId.length < 2) throw new Error('معرف القناة غير صالح');
+
+  const payload: Record<string, unknown> = {
+    channelId: safeId,
+    updatedAt: serverTimestamp(),
+    updatedBy: user.uid,
+  };
+  if (override.name && override.name.trim()) {
+    payload.name = override.name.trim().slice(0, 120);
+  }
+  if (override.logoUrl !== undefined && override.logoUrl.trim()) {
+    const safeUrl = sanitizeUrlForFirestore(override.logoUrl);
+    if (safeUrl) payload.logoUrl = safeUrl;
+  }
+  const eng = sanitizeEngine(override.preferredEngine);
+  if (eng) {
+    payload.preferredEngine = eng;
+  }
+
+  const ref = doc(db, 'channelOverrides', safeId);
+  try {
+    await setDoc(ref, payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `channelOverrides/${safeId}`);
+    throw err;
+  }
+}
+
+export async function deleteChannelOverrideFromFirestore(channelId: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('يجب تسجيل الدخول بحساب Google المسؤول للمزامنة السحابية');
+  const safeId = safeDocIdForOverride(channelId);
+  if (safeId.length < 2) return;
+  try {
+    await deleteDoc(doc(db, 'channelOverrides', safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `channelOverrides/${safeId}`);
+    throw err;
+  }
+}
+
+/**
+ * Push all channel overrides in batched writes (safe under Firestore's 500 ops/batch limit).
+ */
+export async function syncAllChannelOverridesToFirestore(
+  overrides: Record<string, ChannelOverrideEntry>
+): Promise<number> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('يجب تسجيل الدخول بحساب Google المسؤول للمزامنة السحابية');
+  const entries = Object.values(overrides || {}).filter((o) => {
+    const safeId = safeDocIdForOverride(o.channelId);
+    return safeId.length >= 2 && (o.name || o.logoUrl || o.preferredEngine);
+  });
+
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < entries.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(db);
+    for (const ov of entries.slice(i, i + CHUNK_SIZE)) {
+      const safeId = safeDocIdForOverride(ov.channelId);
+      const payload: Record<string, unknown> = {
+        channelId: safeId,
+        updatedAt: serverTimestamp(),
+        updatedBy: user.uid,
+      };
+      if (ov.name && ov.name.trim()) payload.name = ov.name.trim().slice(0, 120);
+      if (ov.logoUrl && ov.logoUrl.trim()) {
+        const safeUrl = sanitizeUrlForFirestore(ov.logoUrl);
+        if (safeUrl) payload.logoUrl = safeUrl;
+      }
+      const eng = sanitizeEngine(ov.preferredEngine);
+      if (eng) payload.preferredEngine = eng;
+      batch.set(doc(db, 'channelOverrides', safeId), payload);
+    }
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'channelOverrides (batch)');
+      throw err;
+    }
+  }
+  return entries.length;
+}
+
+/**
+ * Save / delete a single custom channel doc in Firestore /customChannels/{id}.
+ */
+export async function saveCustomChannelToFirestore(channel: CustomChannelEntry): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('يجب تسجيل الدخول بحساب Google المسؤول للمزامنة السحابية');
+  const safeId = String(channel.id || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+  if (safeId.length < 2) throw new Error('معرف القناة المخصصة غير صالح');
+
+  const cleanServers = (channel.servers || []).slice(0, 20).map((s, idx) => ({
+    id: String(s.id || `srv_${idx + 1}`).slice(0, 60),
+    label: String(s.label || `سيرفر ${idx + 1}`).slice(0, 80),
+    url: String(s.url || '').trim().slice(0, 1024),
+    format: ['hls', 'dash', 'audio', 'iframe'].includes(s.format) ? s.format : 'hls',
+    qualityTag: String(s.qualityTag || 'HD').slice(0, 16),
+  }));
+  if (cleanServers.length === 0) throw new Error('يجب أن تحتوي القناة على سيرفر واحد على الأقل');
+
+  const payload = {
+    id: safeId,
+    name: String(channel.name || safeId).trim().slice(0, 80),
+    topicId: String(channel.topicId || 'bein_sport').trim().slice(0, 80),
+    type: channel.type === 'radio' ? 'radio' : 'tv',
+    logoUrl: sanitizeUrlForFirestore(channel.logoUrl),
+    featured: Boolean(channel.featured),
+    servers: cleanServers,
+    updatedAt: serverTimestamp(),
+    updatedBy: user.uid,
+  };
+
+  try {
+    await setDoc(doc(db, 'customChannels', safeId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `customChannels/${safeId}`);
+    throw err;
+  }
+}
+
+export async function deleteCustomChannelFromFirestore(channelId: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('يجب تسجيل الدخول بحساب Google المسؤول للمزامنة السحابية');
+  const safeId = String(channelId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+  if (safeId.length < 2) return;
+  try {
+    await deleteDoc(doc(db, 'customChannels', safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `customChannels/${safeId}`);
+    throw err;
+  }
+}
+
+export async function syncAllCustomChannelsToFirestore(
+  channels: CustomChannelEntry[]
+): Promise<number> {
+  let count = 0;
+  for (const ch of channels || []) {
+    await saveCustomChannelToFirestore(ch);
+    count += 1;
+  }
+  return count;
+}
+
+/**
+ * Subscribe in real time to admin-added custom channels from Firestore.
+ */
+export function subscribeCustomChannels(
+  onUpdate: (channels: CustomChannelEntry[]) => void
+): Unsubscribe {
+  const colRef = collection(db, 'customChannels');
+  return onSnapshot(
+    colRef,
+    (snap) => {
+      const list: CustomChannelEntry[] = snap.docs
+        .map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          const servers = Array.isArray(data.servers)
+            ? (data.servers as CustomChannelEntry['servers'])
+            : [];
+          if (!data.name || servers.length === 0) return null;
+          return {
+            id: typeof data.id === 'string' ? data.id : d.id,
+            name: String(data.name),
+            topicId: typeof data.topicId === 'string' ? data.topicId : 'bein_sport',
+            type: data.type === 'radio' ? 'radio' : 'tv',
+            logoUrl: typeof data.logoUrl === 'string' ? data.logoUrl : '',
+            featured: Boolean(data.featured),
+            servers,
+          } as CustomChannelEntry;
+        })
+        .filter((x): x is CustomChannelEntry => x !== null);
+      onUpdate(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'customChannels');
+    }
+  );
+}
+
+/**
+ * Pull full cloud state (siteConfig/main, customChannels, channelOverrides) from Firestore
+ * so /meme can repair/hydrate local server state accurately.
+ */
+export async function pullFullCloudSnapshotFromFirestore(): Promise<{
+  config: Partial<PublicSiteConfig> | null;
+  customChannels: CustomChannelEntry[];
+  channelOverrides: Record<string, ChannelOverrideEntry>;
+}> {
+  try {
+    const [cfgSnap, customSnap, overrideSnap] = await Promise.all([
+      getDocFromServer(doc(db, 'siteConfig', 'main')),
+      getDocs(collection(db, 'customChannels')),
+      getDocs(collection(db, 'channelOverrides')),
+    ]);
+
+    let config: Partial<PublicSiteConfig> | null = null;
+    if (cfgSnap.exists()) {
+      const raw = { ...(cfgSnap.data() as Record<string, unknown>) };
+      delete raw.updatedAt;
+      delete raw.updatedBy;
+      config = raw as Partial<PublicSiteConfig>;
+    }
+
+    const customChannels: CustomChannelEntry[] = customSnap.docs
+      .map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        const servers = Array.isArray(data.servers)
+          ? (data.servers as CustomChannelEntry['servers'])
+          : [];
+        if (!data.name || servers.length === 0) return null;
+        return {
+          id: typeof data.id === 'string' ? data.id : d.id,
+          name: String(data.name),
+          topicId: typeof data.topicId === 'string' ? data.topicId : 'bein_sport',
+          type: data.type === 'radio' ? 'radio' : 'tv',
+          logoUrl: typeof data.logoUrl === 'string' ? data.logoUrl : '',
+          featured: Boolean(data.featured),
+          servers,
+        } as CustomChannelEntry;
+      })
+      .filter((x): x is CustomChannelEntry => x !== null);
+
+    const channelOverrides: Record<string, ChannelOverrideEntry> = {};
+    overrideSnap.docs.forEach((d) => {
+      const data = d.data() as Record<string, unknown>;
+      const channelId = typeof data.channelId === 'string' ? data.channelId : d.id;
+      const entry: ChannelOverrideEntry = { channelId };
+      if (typeof data.name === 'string' && data.name.trim()) entry.name = data.name.trim();
+      if (typeof data.logoUrl === 'string' && data.logoUrl.trim()) entry.logoUrl = data.logoUrl.trim();
+      const eng = sanitizeEngine(data.preferredEngine);
+      if (eng) entry.preferredEngine = eng;
+      if (entry.name || entry.logoUrl || entry.preferredEngine) {
+        channelOverrides[channelId] = entry;
+      }
+    });
+
+    return { config, customChannels, channelOverrides };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, 'cloud-pull');
     throw err;
   }
 }

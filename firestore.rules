@@ -69,7 +69,8 @@ service cloud.firestore {
         'overlayTextInitialDelaySec', 'overlayTextVisibleSec', 'overlayTextHiddenSec',
         'overlayTextRepeatCount', 'overlayTextTransition', 'overlayTextSpeedSec', 'overlayTextCues',
         'defaultEngine', 'smartAbrEnabled', 'maxQualityCap', 'autoFailoverEnabled',
-        'lockPlayingStream', 'autoPlayOnSelect', 'defaultMuted',
+        'lockPlayingStream', 'watchdogEnabled', 'fastScanEnabled', 'prefetchOnHoverEnabled',
+        'autoPlayOnSelect', 'defaultMuted',
         'defaultVideoFit', 'showPlayerTopBar', 'showPlayerEngineBar', 'showPlayerDock',
         'showPlayerBottomControls', 'allowFullscreen', 'allowPiP', 'allowFitToggle',
         'allowVolumeControl', 'autoHideControlsSec',
@@ -139,6 +140,9 @@ service cloud.firestore {
         (!('maxQualityCap' in data) || data.maxQualityCap in ['auto', '2160', '1080', '720', '480']) &&
         (!('autoFailoverEnabled' in data) || data.autoFailoverEnabled is bool) &&
         (!('lockPlayingStream' in data) || data.lockPlayingStream is bool) &&
+        (!('watchdogEnabled' in data) || data.watchdogEnabled is bool) &&
+        (!('fastScanEnabled' in data) || data.fastScanEnabled is bool) &&
+        (!('prefetchOnHoverEnabled' in data) || data.prefetchOnHoverEnabled is bool) &&
         (!('autoPlayOnSelect' in data) || data.autoPlayOnSelect is bool) &&
         (!('defaultMuted' in data) || data.defaultMuted is bool) &&
         (!('defaultVideoFit' in data) || data.defaultVideoFit in ['contain', 'cover', 'fill']) &&
@@ -203,6 +207,20 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    function isValidChannelOverrideId(id) {
+      return id is string && id.matches('^[a-zA-Z0-9._-]{2,120}$');
+    }
+
+    function isValidChannelOverride(data, channelId) {
+      return data.keys().hasOnly(['channelId', 'name', 'logoUrl', 'preferredEngine', 'updatedAt', 'updatedBy']) &&
+        data.channelId == channelId &&
+        (!('name' in data) || isBoundedStr(data.name, 1, 120)) &&
+        (!('logoUrl' in data) || isSafeUrl(data.logoUrl, true)) &&
+        (!('preferredEngine' in data) || data.preferredEngine in ['auto', 'hlsjs', 'shaka', 'clappr', 'html5', 'webplayer', 'embed']) &&
+        data.updatedAt is timestamp &&
+        data.updatedBy == request.auth.uid;
+    }
+
     // Publicly readable admin-added custom channels
     match /customChannels/{channelId} {
       allow get, list: if true;
@@ -215,6 +233,20 @@ service cloud.firestore {
         request.resource.data.updatedAt == request.time &&
         isValidCustomChannel(request.resource.data, channelId);
       allow delete: if isAdmin() && isValidId(channelId);
+    }
+
+    // Publicly readable per-channel overrides (name, icon URL, preferred best player)
+    match /channelOverrides/{channelId} {
+      allow get, list: if true;
+      allow create: if isAdmin() &&
+        isValidChannelOverrideId(channelId) &&
+        request.resource.data.updatedAt == request.time &&
+        isValidChannelOverride(request.resource.data, channelId);
+      allow update: if isAdmin() &&
+        isValidChannelOverrideId(channelId) &&
+        request.resource.data.updatedAt == request.time &&
+        isValidChannelOverride(request.resource.data, channelId);
+      allow delete: if isAdmin() && isValidChannelOverrideId(channelId);
     }
 
     // Per-user private favorite channels (owner only)

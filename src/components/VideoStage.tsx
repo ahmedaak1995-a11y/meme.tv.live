@@ -43,6 +43,13 @@ import {
   resolveInitialEngine,
   type ConcretePlayerEngine,
 } from '../utils/playerEngines';
+import {
+  computeBufferAheadSec,
+  createInitialWatchdogState,
+  evaluatePlaybackWatchdog,
+  pickFastestBackupSourceIndex,
+} from '../utils/streamWatchdog';
+import { getPlatformProfile } from '../utils/platformAdapter';
 import { evaluateOverlayCues, evaluateWatermarkSchedule } from '../utils/watermarkSchedule';
 
 interface QualityOption {
@@ -297,6 +304,7 @@ export function VideoStage({
 
   const smartAbrEnabled = siteConfig?.smartAbrEnabled ?? true;
   const autoFailoverEnabled = siteConfig?.autoFailoverEnabled ?? true;
+  const watchdogEnabled = siteConfig?.watchdogEnabled ?? true;
   const autoPlayOnSelect = siteConfig?.autoPlayOnSelect ?? true;
   const configuredCapHeight = parseConfiguredCapHeight(siteConfig?.maxQualityCap);
   const accent = getAccentPalette(siteConfig?.accentPreset);
@@ -334,6 +342,8 @@ export function VideoStage({
 
   const goodSamplesRef = useRef<number>(0);
   const stallCountRef = useRef<number>(0);
+  const failedIndicesRef = useRef<Set<number>>(new Set());
+  const lastThroughputMbpsRef = useRef<number>(0);
   const lastCapChangeRef = useRef<number>(0);
   const appliedDefaultEngineRef = useRef<PlayerEngineId | undefined>(undefined);
   const hideControlsTimerRef = useRef<number | null>(null);
@@ -403,7 +413,7 @@ export function VideoStage({
   // Deterministic Watermark Timer / Schedule (works across ALL player engines & fullscreen)
   useEffect(() => {
     const params = {
-      enabled: siteConfig?.watermarkEnabled ?? true,
+      enabled: siteConfig?.watermarkEnabled ?? false,
       displayMode: siteConfig?.watermarkDisplayMode || 'always',
       initialDelaySec: siteConfig?.watermarkInitialDelaySec ?? 0,
       visibleSec: siteConfig?.watermarkVisibleSec ?? 12,
@@ -668,7 +678,11 @@ export function VideoStage({
 
   // Determine initial engine whenever channel, stream identity, or preferredEngine changes
   useEffect(() => {
-    const initial = resolveInitialEngine(preferredEngine, activeSource, isRadioOrAudio);
+    const channelOptimal =
+      preferredEngine === 'auto' && channel?.preferredEngine && channel.preferredEngine !== 'auto'
+        ? channel.preferredEngine
+        : preferredEngine;
+    const initial = resolveInitialEngine(channelOptimal, activeSource, isRadioOrAudio);
     if (initial) {
       setActiveEngine(initial);
       triedEnginesRef.current = [initial];
@@ -681,13 +695,15 @@ export function VideoStage({
     setStreamError(null);
     setIsFatalError(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [channel?.id, activeStreamKey, preferredEngine, isRadioOrAudio]);
+  }, [channel?.id, channel?.preferredEngine, activeStreamKey, preferredEngine, isRadioOrAudio]);
 
   useEffect(() => {
     setLogoFailed(false);
     setStreamError(null);
     setIsFatalError(false);
     autoRenewedChannelRef.current = null;
+    setPreferredEngine(siteConfig?.defaultEngine || 'auto');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [channel?.id]);
 
   // Keep active channel centered inside the horizontal dock without scrolling the outer page
@@ -731,22 +747,34 @@ export function VideoStage({
         }
       }
 
-      // 2. Move to the next available server (when autoFailoverEnabled is on)
-      if (autoFailoverEnabled && activeSourceIndex + 1 < sources.length) {
-        setIsFatalError(false);
-        setStreamError(
-          `جارٍ الانتقال إلى السيرفر التالي (${activeSourceIndex + 2} من ${sources.length})...`
+      // 2. Silently pick the fastest healthy untried backup server (when autoFailoverEnabled is on)
+      if (autoFailoverEnabled) {
+        failedIndicesRef.current.add(activeSourceIndex);
+        const nextBestIdx = pickFastestBackupSourceIndex(
+          sources,
+          activeSourceIndex,
+          failedIndicesRef.current
         );
-        onSelectSource(activeSourceIndex + 1);
-      } else if (
+        if (nextBestIdx >= 0) {
+          setIsFatalError(false);
+          setStreamError(null);
+          setIsBuffering(true);
+          onSelectSource(nextBestIdx);
+          return;
+        }
+      }
+
+      if (
         autoFailoverEnabled &&
         channel?.id &&
         onFatalStreamError &&
         autoRenewedChannelRef.current !== channel.id
       ) {
         autoRenewedChannelRef.current = channel.id;
+        failedIndicesRef.current.clear();
         setIsFatalError(false);
-        setStreamError('جارٍ تجديد روابط السيرفرات تلقائياً من المصدر...');
+        setStreamError(null);
+        setIsBuffering(true);
         onFatalStreamError();
       } else {
         setIsBuffering(false);
@@ -759,12 +787,17 @@ export function VideoStage({
       isRadioOrAudio,
       autoFailoverEnabled,
       activeSourceIndex,
-      sources.length,
+      sources,
       onSelectSource,
       channel?.id,
       onFatalStreamError,
     ]
   );
+
+  // Reset failed server memory whenever the user switches to a different channel
+  useEffect(() => {
+    failedIndicesRef.current.clear();
+  }, [channel?.id]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -986,6 +1019,74 @@ export function VideoStage({
     video.addEventListener('resize', syncVideoResolution);
     video.addEventListener('waiting', onVideoWaiting);
 
+    // Silent anti-freeze & throughput-drop watchdog: checks real progress, bitrate, buffer & dropped frames every 850ms
+    lastThroughputMbpsRef.current = 0;
+    let watchdogState = createInitialWatchdogState(Date.now());
+    const watchdogInterval = window.setInterval(() => {
+      if (cancelled || !watchdogEnabled || !autoPlayOnSelect) return;
+      let throughputMbps = lastThroughputMbpsRef.current;
+      if (shakaRef.current && typeof shakaRef.current.getStats === 'function') {
+        try {
+          const estBps = shakaRef.current.getStats().estimatedBandwidth;
+          if (typeof estBps === 'number' && Number.isFinite(estBps) && estBps > 0) {
+            throughputMbps = estBps / 1_000_000;
+          }
+        } catch {
+          // ignore transient stats errors
+        }
+      }
+      const bufferAheadSec = computeBufferAheadSec(video.buffered, video.currentTime);
+      let droppedFrames: number | undefined;
+      let totalFrames: number | undefined;
+      if (typeof video.getVideoPlaybackQuality === 'function') {
+        try {
+          const q = video.getVideoPlaybackQuality();
+          droppedFrames = q.droppedVideoFrames;
+          totalFrames = q.totalVideoFrames;
+        } catch {
+          // ignore unsupported browser API
+        }
+      }
+
+      const decision = evaluatePlaybackWatchdog(
+        watchdogState,
+        video.currentTime,
+        video.paused,
+        hasPlayed,
+        Date.now(),
+        {
+          enabled: watchdogEnabled,
+          recoverThresholdMs: 2000,
+          failoverThresholdMs: 4000,
+          initialStartupFailoverMs: 5500,
+          cooldownMs: 1800,
+          lowRateThresholdMbps: isRadioOrAudio ? 0.06 : 0.95,
+          lowRateFailoverTicks: 2,
+          minBufferAheadSec: 1.1,
+          maxDroppedFrameRatio: 0.35,
+        },
+        {
+          throughputMbps: throughputMbps > 0 ? throughputMbps : undefined,
+          bufferAheadSec,
+          droppedFrames,
+          totalFrames,
+          isRadio: isRadioOrAudio,
+        }
+      );
+      watchdogState = decision.nextState;
+      if (decision.action === 'recover') {
+        if (smartAbrEnabled) {
+          stepDownQuality('تثبيت البث تلقائياً');
+        }
+        if (hlsRef.current) {
+          hlsRef.current.startLoad();
+        }
+      } else if (decision.action === 'failover') {
+        lastThroughputMbpsRef.current = 0;
+        tryFailoverOrError(decision.reason || 'انتقال صامت تلقائي');
+      }
+    }, 850);
+
     const startPlayback = async () => {
       await cleanupEngines();
       if (cancelled) return;
@@ -1019,16 +1120,16 @@ export function VideoStage({
           const shakaConfig: Record<string, unknown> = {
             abr: {
               enabled: true,
-              defaultBandwidthEstimate: 18_000_000,
-              switchInterval: 2.5,
+              defaultBandwidthEstimate: 12_000_000,
+              switchInterval: 1.5,
             },
             streaming: {
-              bufferingGoal: 24,
-              rebufferingGoal: 2.5,
+              bufferingGoal: 12,
+              rebufferingGoal: 1.2,
               retryParameters: {
-                maxAttempts: 6,
-                baseDelay: 700,
-                backoffFactor: 1.5,
+                maxAttempts: 4,
+                baseDelay: 350,
+                backoffFactor: 1.4,
               },
             },
           };
@@ -1116,28 +1217,35 @@ export function VideoStage({
       }
 
       if (activeEngine === 'hlsjs') {
+        const plat = getPlatformProfile();
+        if (plat.preferNativeHls && video.canPlayType('application/vnd.apple.mpegurl')) {
+          video.src = source.proxiedUrl;
+          video.load();
+          attemptPlay();
+          return;
+        }
         if (Hls.isSupported()) {
           const hls = new Hls({
             enableWorker: true,
-            lowLatencyMode: false,
-            backBufferLength: 30,
-            maxBufferLength: 45,
-            maxMaxBufferLength: 90,
-            maxBufferHole: 0.8,
-            highBufferWatchdogPeriod: 3,
-            nudgeMaxRetry: 5,
-            abrEwmaDefaultEstimate: 18_000_000,
-            abrBandWidthFactor: 0.92,
-            abrBandWidthUpFactor: 0.82,
-            manifestLoadingTimeOut: 15000,
-            manifestLoadingMaxRetry: 5,
-            manifestLoadingRetryDelay: 800,
-            levelLoadingTimeOut: 15000,
-            levelLoadingMaxRetry: 5,
-            levelLoadingRetryDelay: 800,
-            fragLoadingTimeOut: 20000,
-            fragLoadingMaxRetry: 8,
-            fragLoadingRetryDelay: 800,
+            lowLatencyMode: true,
+            backBufferLength: 16,
+            maxBufferLength: 18,
+            maxMaxBufferLength: 45,
+            maxBufferHole: 0.5,
+            highBufferWatchdogPeriod: 2,
+            nudgeMaxRetry: 4,
+            abrEwmaDefaultEstimate: 14_000_000,
+            abrBandWidthFactor: 0.9,
+            abrBandWidthUpFactor: 0.78,
+            manifestLoadingTimeOut: 7000,
+            manifestLoadingMaxRetry: 3,
+            manifestLoadingRetryDelay: 350,
+            levelLoadingTimeOut: 7000,
+            levelLoadingMaxRetry: 3,
+            levelLoadingRetryDelay: 350,
+            fragLoadingTimeOut: 9000,
+            fragLoadingMaxRetry: 4,
+            fragLoadingRetryDelay: 350,
             startFragPrefetch: true,
             capLevelToPlayerSize: false,
           });
@@ -1195,14 +1303,16 @@ export function VideoStage({
           });
 
           hls.on(Hls.Events.FRAG_LOADED, (_evt, data) => {
-            if (cancelled || !smartAbrEnabled || selectedQuality !== -1) return;
+            if (cancelled) return;
             const stats = data?.frag?.stats;
             const loadedBytes = stats?.loaded || 0;
             const loadingMs = stats?.loading
               ? Math.max(1, stats.loading.end - stats.loading.start)
               : 0;
-            if (loadedBytes > 25_000 && loadingMs > 20) {
+            if (loadedBytes > 12_000 && loadingMs > 15) {
               const mbps = (loadedBytes * 8) / (loadingMs * 1000);
+              lastThroughputMbpsRef.current = mbps;
+              if (!smartAbrEnabled || selectedQuality !== -1) return;
               if (mbps < 1.1) {
                 stepDownQuality('سرعة شبكة منخفضة', 360);
               } else if (mbps < 2.2) {
@@ -1283,13 +1393,14 @@ export function VideoStage({
     return () => {
       cancelled = true;
       clearWatchTimers();
+      window.clearInterval(watchdogInterval);
       video.removeEventListener('playing', onVideoPlaying);
       video.removeEventListener('loadedmetadata', syncVideoResolution);
       video.removeEventListener('resize', syncVideoResolution);
       video.removeEventListener('waiting', onVideoWaiting);
       void cleanupEngines();
     };
-  }, [channel?.id, activeStreamKey, reloadNonce, activeEngine, useIframeSurface, autoPlayOnSelect, tryFailoverOrError]);
+  }, [channel?.id, activeStreamKey, reloadNonce, activeEngine, useIframeSurface, autoPlayOnSelect, watchdogEnabled, tryFailoverOrError]);
 
   const togglePlay = useCallback(() => {
     if (useClapprEngine && officialFrameRef.current?.contentWindow) {
@@ -1771,7 +1882,7 @@ export function VideoStage({
         )}
 
         {/* Persistent Site Watermark Logo Overlay (Unified across ALL engines + Fullscreen + Timer + Free Scale 0.35-3.2 + Glass/Transparent) */}
-        {(siteConfig?.watermarkEnabled ?? true) && !watermarkFailed && (() => {
+        {(siteConfig?.watermarkEnabled ?? false) && !watermarkFailed && (() => {
           const isCustomPos = siteConfig?.watermarkPosition === 'custom';
           const wmScale = Math.max(0.35, Math.min(3.2, siteConfig?.watermarkScale ?? 1));
           const wmOpacity = wmScheduledVisible ? (siteConfig?.watermarkOpacity ?? 0.9) : 0;

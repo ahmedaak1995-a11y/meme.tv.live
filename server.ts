@@ -5,9 +5,16 @@ import path from 'node:path';
 import { dramaLiveService, setEmbedFallbackScraper } from './server/dramaliveService.ts';
 import { adminStore } from './server/adminStore.ts';
 import { firecrawlScrapeEmbedUrls, silentCrawler } from './server/firecrawlCrawler.ts';
+import { fastStreamScanner } from './server/fastStreamScanner.ts';
+import { optimizeChannelsBestPlayers } from './server/playerOptimizer.ts';
 import { handleLogoProxy, handleStreamProxy } from './server/proxy.ts';
 import type { BroadcastKind } from './src/types/broadcast.ts';
-import type { CustomChannelEntry, ExtraServerEntry, PublicSiteConfig } from './src/types/config.ts';
+import type {
+  ChannelOverrideEntry,
+  CustomChannelEntry,
+  ExtraServerEntry,
+  PublicSiteConfig,
+} from './src/types/config.ts';
 
 const PORT = 3000;
 const isProduction = process.env.NODE_ENV === 'production';
@@ -153,7 +160,7 @@ async function createApp() {
         if (customForTopic.length === 0) throw err;
       }
 
-      const channels = [...customForTopic, ...upstream];
+      const channels = adminStore.applyOverridesToChannels([...customForTopic, ...upstream]);
       res.json({ channels, topic, type, updatedAt: new Date().toISOString() });
     } catch (err) {
       res.status(502).json({
@@ -185,7 +192,7 @@ async function createApp() {
         });
       const upstream = await dramaLiveService.searchChannels(q, fgCode, lang);
       res.json({
-        channels: [...customMatches, ...upstream],
+        channels: adminStore.applyOverridesToChannels([...customMatches, ...upstream]),
         query: q,
         updatedAt: new Date().toISOString(),
       });
@@ -223,8 +230,11 @@ async function createApp() {
       const lang = parseLang(req.query.lang);
       const refresh = req.query.refresh === '1';
 
+      const fastScanEnabled = adminStore.getPublicConfig().fastScanEnabled ?? true;
+
       if (!refresh) {
-        const indexed = silentCrawler.getIndexedStreams(channelId);
+        const warm = fastStreamScanner.getCached(channelId);
+        const indexed = warm?.sources || silentCrawler.getIndexedStreams(channelId);
         if (indexed && indexed.length > 0) {
           const extra = adminStore.getExtraServersForChannel(channelId);
           const seenUrls = new Set(indexed.map((s) => s.url));
@@ -234,20 +244,74 @@ async function createApp() {
           ];
           res.json({
             sources: merged,
+            preferredEngine: adminStore.getChannelOverride(channelId)?.preferredEngine,
             updatedAt: new Date().toISOString(),
             cached: true,
           });
+          // Stale-while-revalidate in the background so the viewer never waits
+          if (fastScanEnabled && (!warm || !warm.isFresh)) {
+            void fastStreamScanner.probeAndCache(channelId, merged, 820).catch(() => {});
+          }
           return;
         }
       }
 
       const payload = await dramaLiveService.getChannelStreams(channelId, type, fgCode, lang, refresh);
-      res.json(payload);
+      const rankedSources = fastScanEnabled && payload.sources.length > 1
+        ? await fastStreamScanner.probeAndCache(channelId, payload.sources, 820)
+        : payload.sources;
+      const override = adminStore.getChannelOverride(channelId);
+      res.json({
+        ...payload,
+        sources: rankedSources,
+        ...(payload.channel
+          ? { channel: adminStore.applyOverrideToChannel({ ...payload.channel, sources: rankedSources }) }
+          : {}),
+        ...(override?.preferredEngine ? { preferredEngine: override.preferredEngine } : {}),
+      });
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'تعذر جلب سيرفرات القناة',
       });
     }
+  });
+
+  // Silent ultra-fast hover/focus prefetch endpoint (warms latency-ranked server cache)
+  app.post('/api/channel/:id/prefetch', (req, res) => {
+    const channelId = String(req.params.id || '').trim();
+    if (!channelId || channelId.length > 120) {
+      res.status(400).json({ ok: false });
+      return;
+    }
+    const cfg = adminStore.getPublicConfig();
+    if (!(cfg.prefetchOnHoverEnabled ?? true)) {
+      res.json({ ok: true, skipped: true });
+      return;
+    }
+    const warm = fastStreamScanner.getCached(channelId);
+    if (warm && warm.isFresh) {
+      res.json({ ok: true, warm: true, servers: warm.sources.length });
+      return;
+    }
+    const type = parseKind(req.query.type);
+    const fgCode = parseFgCode(req.query.fgCode);
+    const lang = parseLang(req.query.lang);
+    res.json({ ok: true, queued: true });
+    void (async () => {
+      try {
+        const indexed = silentCrawler.getIndexedStreams(channelId);
+        if (indexed && indexed.length > 0) {
+          await fastStreamScanner.probeAndCache(channelId, indexed, 820);
+          return;
+        }
+        const payload = await dramaLiveService.getChannelStreams(channelId, type, fgCode, lang, false);
+        if (payload.sources.length > 0) {
+          await fastStreamScanner.probeAndCache(channelId, payload.sources, 820);
+        }
+      } catch {
+        // silent background prefetch
+      }
+    })();
   });
 
   // =========================================================================
@@ -402,6 +466,44 @@ async function createApp() {
     res.json({ crawler: silentCrawler.getSnapshot() });
   });
 
+  app.get('/api/admin/fast-scan/stats', requireAdmin, (_req, res) => {
+    res.json({ fastScan: fastStreamScanner.getStats() });
+  });
+
+  app.post('/api/admin/fast-scan', requireAdmin, async (_req, res) => {
+    try {
+      const fgCode = adminStore.getEffectiveFgCode();
+      const indexedEntries = silentCrawler.getAllIndexedStreams();
+      const items = indexedEntries.slice(0, 24).map(([id, sources]) => ({
+        channel: {
+          id,
+          name: id,
+          topicId: 'bein_sport',
+          type: 'tv' as const,
+          logoUrl: '',
+          rawUrl: '',
+          agent: '',
+          backupRaw: '',
+          sources,
+        },
+        fetchSources: async () => {
+          try {
+            const fresh = await dramaLiveService.getChannelStreams(id, 'tv', fgCode, 'ar', false);
+            return fresh.sources.length > 0 ? fresh.sources : sources;
+          } catch {
+            return sources;
+          }
+        },
+      }));
+      const stats = await fastStreamScanner.scanChannelBatch(items, 8, 820);
+      res.json({ ok: true, fastScan: stats });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'تعذر إتمام الفحص السريع',
+      });
+    }
+  });
+
   app.post('/api/admin/upload-logo', requireAdmin, express.json({ limit: '4mb' }), (req, res) => {
     try {
       const body = (req.body || {}) as { dataUrl?: unknown };
@@ -415,8 +517,135 @@ async function createApp() {
     }
   });
 
+  app.put('/api/admin/channel-override/:channelId', requireAdmin, (req, res) => {
+    try {
+      const channelId = String(req.params.channelId || '').trim();
+      const body = (req.body || {}) as Partial<ChannelOverrideEntry>;
+      const override = adminStore.setChannelOverride(channelId, body);
+      res.json({ ok: true, override, config: adminStore.getAdminConfig() });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'تعذر حفظ تعديل القناة',
+      });
+    }
+  });
+
+  app.delete('/api/admin/channel-override/:channelId', requireAdmin, (req, res) => {
+    const channelId = String(req.params.channelId || '').trim();
+    const ok = adminStore.deleteChannelOverride(channelId);
+    if (!ok) {
+      res.status(404).json({ error: 'لا توجد تعديلات مخصصة لهذه القناة' });
+      return;
+    }
+    res.json({ ok: true, config: adminStore.getAdminConfig() });
+  });
+
+  app.post('/api/admin/optimize-players', requireAdmin, async (req, res) => {
+    try {
+      const fgCode = adminStore.getEffectiveFgCode();
+      const body = (req.body || {}) as { topicId?: unknown; fetchTopicIfEmpty?: unknown };
+      const topicId = typeof body.topicId === 'string' && body.topicId.trim() ? body.topicId.trim() : 'bein_sport';
+
+      const entries: Array<{ channelId: string; type?: BroadcastKind; sources: import('./src/types/broadcast.ts').StreamSource[] }> = [];
+      const seen = new Set<string>();
+
+      // 1. All indexed channels from the silent crawler
+      for (const [channelId, sources] of silentCrawler.getAllIndexedStreams()) {
+        seen.add(channelId);
+        const extra = adminStore.getExtraServersForChannel(channelId);
+        entries.push({
+          channelId,
+          type: channelId.includes('radio') ? 'radio' : 'tv',
+          sources: [...extra, ...sources],
+        });
+      }
+
+      // 2. All admin custom channels
+      for (const custom of adminStore.getPublicConfig().customChannels) {
+        const mapped = adminStore.getCustomChannelById(custom.id);
+        if (!mapped) continue;
+        seen.add(custom.id);
+        const extra = adminStore.getExtraServersForChannel(custom.id);
+        entries.push({
+          channelId: custom.id,
+          type: custom.type,
+          sources: [...mapped.sources, ...extra],
+        });
+      }
+
+      // 3. Also evaluate requested topic (default bein_sport) if not yet indexed
+      if (body.fetchTopicIfEmpty !== false) {
+        try {
+          const topicChannels = await dramaLiveService.getChannelsByTopic(topicId, 'tv', fgCode, 'ar', false);
+          for (const ch of topicChannels) {
+            if (seen.has(ch.id)) continue;
+            seen.add(ch.id);
+            const extra = adminStore.getExtraServersForChannel(ch.id);
+            entries.push({
+              channelId: ch.id,
+              type: ch.type,
+              sources: [...extra, ...(ch.sources || [])],
+            });
+          }
+        } catch {
+          // Proceed with already-indexed channels
+        }
+      }
+
+      const existingOverrides = adminStore.getPublicConfig().channelOverrides || {};
+      const { assignments, summary } = optimizeChannelsBestPlayers(entries, existingOverrides);
+      adminStore.applyBulkPreferredEngines(assignments);
+      res.json({
+        ok: true,
+        summary,
+        assignments,
+        config: adminStore.getAdminConfig(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'تعذر تشغيل سكريبت تحسين المشغلات',
+      });
+    }
+  });
+
+  app.post('/api/admin/cloud-pull', requireAdmin, (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        config?: Partial<PublicSiteConfig>;
+        customChannels?: CustomChannelEntry[];
+        channelOverrides?: Record<string, ChannelOverrideEntry>;
+      };
+      const prevFg = adminStore.getEffectiveFgCode();
+      const prevInterval = adminStore.getPublicConfig().syncIntervalSeconds;
+
+      if (body.config && typeof body.config === 'object') {
+        adminStore.updateConfig(body.config);
+      }
+      if (Array.isArray(body.customChannels)) {
+        adminStore.replaceAllCustomChannels(body.customChannels);
+      }
+      if (body.channelOverrides && typeof body.channelOverrides === 'object') {
+        adminStore.replaceAllChannelOverrides(body.channelOverrides);
+      }
+
+      const updated = adminStore.getAdminConfig();
+      if (updated.fgCode !== prevFg) {
+        dramaLiveService.clearCaches();
+      }
+      if (updated.syncIntervalSeconds !== prevInterval) {
+        silentCrawler.startScheduler();
+      }
+      res.json({ ok: true, config: updated });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'تعذر استيراد البيانات من السحابة',
+      });
+    }
+  });
+
   app.post('/api/admin/cache/clear', requireAdmin, (_req, res) => {
     dramaLiveService.clearCaches();
+    fastStreamScanner.clear();
     res.json({ ok: true, message: 'تم مسح الذاكرة المؤقتة بنجاح' });
   });
 

@@ -45,6 +45,9 @@ export interface StreamSource {
   status?: 'verified' | 'embed' | 'backup';
   officialPlayerUrl?: string;
   qualityVariants?: StreamQualityVariant[];
+  latencyMs?: number;
+  probeHealthy?: boolean;
+  probedAt?: string;
 }
 
 export interface BroadcastChannel {
@@ -57,6 +60,7 @@ export interface BroadcastChannel {
   agent: string;
   backupRaw: string;
   sources: StreamSource[];
+  preferredEngine?: PlayerEngineId;
 }
 
 export interface ChannelStreamsPayload {
