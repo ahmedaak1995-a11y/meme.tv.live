@@ -11,18 +11,18 @@ export function updateCardTilt(e: ReactPointerEvent<HTMLElement>) {
     const y = clientY - rect.top;
     const nx = Math.max(-1, Math.min(1, (x / rect.width) * 2 - 1));
     const ny = Math.max(-1, Math.min(1, (y / rect.height) * 2 - 1));
-    const rx = (-ny * 7.5).toFixed(2);
-    const ry = (nx * 8.5).toFixed(2);
+    const rx = (-ny * 15).toFixed(2);
+    const ry = (nx * 16.5).toFixed(2);
     const dist = Math.min(1, Math.hypot(nx, ny));
-    const tiltScale = (1.028 + (1 - dist) * 0.022).toFixed(3);
+    const tiltScale = (1.035 + (1 - dist) * 0.03).toFixed(3);
     el.dataset.tilting = 'true';
     el.style.setProperty('--mx', `${x.toFixed(1)}px`);
     el.style.setProperty('--my', `${y.toFixed(1)}px`);
     el.style.setProperty('--rx', `${rx}deg`);
     el.style.setProperty('--ry', `${ry}deg`);
-    el.style.setProperty('--px', `${(nx * 6).toFixed(1)}px`);
-    el.style.setProperty('--py', `${(ny * 5).toFixed(1)}px`);
-    el.style.setProperty('--ty', '-5px');
+    el.style.setProperty('--px', `${(nx * 10).toFixed(1)}px`);
+    el.style.setProperty('--py', `${(ny * 8).toFixed(1)}px`);
+    el.style.setProperty('--ty', '-8px');
     el.style.setProperty('--tilt-scale', tiltScale);
   });
 }

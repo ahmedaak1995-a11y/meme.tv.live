@@ -361,6 +361,18 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
     ranAt: string;
   } | null>(null);
 
+  // First-play fast-start guarantee script state
+  const [guaranteeingFastPlay, setGuaranteeingFastPlay] = useState(false);
+  const [fastPlaySummary, setFastPlaySummary] = useState<{
+    totalChannels: number;
+    guaranteedCount: number;
+    fallbackCount: number;
+    avgFirstLatencyMs: number;
+    durationMs: number;
+    countsByEngine: Record<string, number>;
+    ranAt: string;
+  } | null>(null);
+
   // Fast silent stream scanner state
   const [runningFastScan, setRunningFastScan] = useState(false);
   const [fastScanStats, setFastScanStats] = useState<{
@@ -843,8 +855,18 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
     if (!config) return;
     setSyncingCloud(true);
     setCloudError(null);
+    let currentStep = 'الإعدادات المحلية';
     try {
-      // 1. Always persist current UI edits to the local backend first so both stay identical
+      // Force-refresh Firebase JWT so Firestore rules always receive latest verified email claims
+      if (fbUser) {
+        try {
+          await fbUser.getIdToken(true);
+        } catch {
+          // continue and let Firestore report exact state if needed
+        }
+      }
+
+      // 1. Persist current UI edits to the local backend first so both stay identical
       let latestConfig: AdminSiteConfig = config;
       if (token) {
         const res = await fetch('/api/admin/config', {
@@ -861,13 +883,28 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
         onConfigUpdated(data.config);
       }
 
-      // 2. Push siteConfig/main + mirror customChannels, channelOverrides, and extraServers (pruning deleted items)
+      // 2. Push sequentially with exact step attribution so any error shows the exact collection path
+      currentStep = 'siteConfig/main';
       await saveSiteConfigToFirestore(latestConfig);
-      const [customCount, overrideCount, extraCount] = await Promise.all([
-        syncAllCustomChannelsToFirestore(latestConfig.customChannels || [], true),
-        syncAllChannelOverridesToFirestore(latestConfig.channelOverrides || {}, true),
-        syncAllExtraServersToFirestore(latestConfig.extraServers || {}, true),
-      ]);
+
+      currentStep = 'customChannels';
+      const customCount = await syncAllCustomChannelsToFirestore(
+        latestConfig.customChannels || [],
+        true
+      );
+
+      currentStep = 'channelOverrides';
+      const overrideCount = await syncAllChannelOverridesToFirestore(
+        latestConfig.channelOverrides || {},
+        true
+      );
+
+      currentStep = 'extraServers';
+      const extraCount = await syncAllExtraServersToFirestore(
+        latestConfig.extraServers || {},
+        true
+      );
+
       setLastCloudSyncAt(new Date().toISOString());
       setCloudDiagnostic(`تم رفع ومزامنة كل الإعدادات بنجاح على قاعدة (${CLOUD_DATABASE_ID})`);
       showToast(
@@ -875,7 +912,7 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
         `تم الرفع للسحابة بالكامل (${customCount} قناة مخصصة · ${overrideCount} تخصيص · ${extraCount} مجموعة سيرفرات إضافية)`
       );
     } catch (err) {
-      const msg = describeFirestoreErrorAr(err);
+      const msg = describeFirestoreErrorAr(err, currentStep);
       setCloudError(msg);
       showToast('err', msg);
     } finally {
@@ -912,6 +949,57 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       showToast('err', msg);
     } finally {
       setPullingCloud(false);
+    }
+  };
+
+  const handleRunFastPlayGuarantee = async () => {
+    if (!token) return;
+    setGuaranteeingFastPlay(true);
+    try {
+      const res = await fetch('/api/admin/fast-play-guarantee', {
+        method: 'POST',
+        headers: authHeaders(token),
+        body: JSON.stringify({ topicId: browseTopicId || 'bein_sport', limit: 24 }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        summary?: {
+          totalChannels: number;
+          guaranteedCount: number;
+          fallbackCount: number;
+          avgFirstLatencyMs: number;
+          durationMs: number;
+          countsByEngine: Record<string, number>;
+          ranAt: string;
+        };
+        config?: AdminSiteConfig;
+        error?: string;
+      };
+      if (!res.ok || !data.config || !data.summary) {
+        showToast('err', data.error || 'تعذر تشغيل سكريبت تأمين التشغيل الفوري');
+        return;
+      }
+      setConfig(data.config);
+      onConfigUpdated(data.config);
+      setFastPlaySummary(data.summary);
+
+      if (isCloudAdmin && data.config.channelOverrides) {
+        try {
+          await syncAllChannelOverridesToFirestore(data.config.channelOverrides);
+          setLastCloudSyncAt(new Date().toISOString());
+          setCloudError(null);
+        } catch (err) {
+          setCloudError(describeFirestoreErrorAr(err, 'channelOverrides'));
+        }
+      }
+      showToast(
+        'ok',
+        `تم تأمين التشغيل الفوري لـ ${data.summary.guaranteedCount}/${data.summary.totalChannels} قناة (متوسط الاستجابة ${data.summary.avgFirstLatencyMs}ms)`
+      );
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'خطأ أثناء فحص التشغيل الفوري');
+    } finally {
+      setGuaranteeingFastPlay(false);
     }
   };
 
@@ -2072,6 +2160,52 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                       {eng}: {count}
                     </span>
                   ))}
+                </div>
+              )}
+            </div>
+
+            {/* First-Play Fast-Start Guarantee Script Card */}
+            <div className="rounded-2xl border border-emerald-400/25 bg-emerald-500/[0.06] p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300">
+                    <Zap className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-extrabold text-white">
+                      تأمين التشغيل الفوري من أول نقرة
+                    </h3>
+                    <p className="text-xs text-slate-300 mt-0.5">
+                      يفحص سيرفرات القنوات بالتوازي بأقل من ثانية، يرتّب الأسرع في الصدارة ويعتمد أنسب مشغل لكل قناة لتعمل فوراً بدون تأخير.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={guaranteeingFastPlay}
+                  onClick={() => void handleRunFastPlayGuarantee()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-emerald-500 disabled:opacity-60 shrink-0"
+                >
+                  <Zap className={`h-3.5 w-3.5 ${guaranteeingFastPlay ? 'animate-pulse' : ''}`} />
+                  <span>{guaranteeingFastPlay ? 'جارٍ تأمين القنوات...' : 'تأمين التشغيل الفوري'}</span>
+                </button>
+              </div>
+              {fastPlaySummary && (
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                  <span className="rounded-lg border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-1 font-bold text-emerald-200">
+                    جاهز من أول نقرة:{' '}
+                    <span className="font-mono-num">
+                      {fastPlaySummary.guaranteedCount} / {fastPlaySummary.totalChannels}
+                    </span>
+                  </span>
+                  <span className="rounded-lg border border-white/10 bg-black/30 px-2.5 py-1 font-bold text-slate-200">
+                    متوسط الاستجابة:{' '}
+                    <span className="font-mono-num text-white">{fastPlaySummary.avgFirstLatencyMs}ms</span>
+                  </span>
+                  <span className="rounded-lg border border-white/10 bg-black/30 px-2.5 py-1 font-bold text-slate-200">
+                    مدة الفحص:{' '}
+                    <span className="font-mono-num text-white">{fastPlaySummary.durationMs}ms</span>
+                  </span>
                 </div>
               )}
             </div>

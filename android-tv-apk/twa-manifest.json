@@ -1,0 +1,29 @@
+{
+  "packageId": "tv.memi.app",
+  "host": "memetv.ai.studio",
+  "name": "ميمي - MEMI TV",
+  "launcherName": "MEMI TV",
+  "display": "fullscreen",
+  "themeColor": "#06070A",
+  "navigationColor": "#06070A",
+  "navigationColorDark": "#06070A",
+  "backgroundColor": "#06070A",
+  "enableNotifications": false,
+  "startUrl": "/",
+  "iconUrl": "https://memetv.ai.studio/icons/icon-512.png",
+  "maskableIconUrl": "https://memetv.ai.studio/icons/icon-maskable-512.png",
+  "splashScreenFadeOutDuration": 0,
+  "signingKey": {
+    "path": "./memi-release.keystore",
+    "alias": "memi-tv"
+  },
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [],
+  "generatorApp": "bubblewrap-cli",
+  "fallbackType": "webview",
+  "orientation": "any",
+  "features": {},
+  "isChromeOSOnly": false,
+  "minSdkVersion": 21
+}

@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.MemiTv" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/memi_bg</item>
+        <item name="android:statusBarColor">@color/memi_bg</item>
+        <item name="android:navigationBarColor">@color/memi_bg</item>
+        <item name="android:windowFullscreen">true</item>
+    </style>
+</resources>

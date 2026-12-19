@@ -12,6 +12,8 @@ import {
   pickFastestBackupSourceIndex,
 } from '../src/utils/streamWatchdog';
 import { detectPlatformProfile } from '../src/utils/platformAdapter';
+import { guaranteeChannelFastPlay } from './fastPlayGuarantor';
+import { findNextFocusableInDirection } from '../src/utils/tvRemote';
 import type { StreamSource } from '../src/types/broadcast';
 
 function makeSource(id: string, overrides: Partial<StreamSource> = {}): StreamSource {
@@ -297,3 +299,65 @@ test('detectPlatformProfile accurately classifies major OS, browser, and device 
   assert.equal(macFirefox.browser, 'firefox');
   assert.equal(macFirefox.device, 'desktop');
 });
+
+test('guaranteeChannelFastPlay ranks fastest healthy source first and chooses optimal player engine', async () => {
+  const result = await guaranteeChannelFastPlay(
+    {
+      channelId: 'ch_test_fast',
+      name: 'قناة اختبار سريعة',
+      type: 'tv',
+      sources: [
+        makeSource('slow', { url: 'https://example.com/slow.m3u8', format: 'hls', status: 'verified' }),
+        makeSource('dead', { url: 'https://example.com/dead.m3u8', format: 'hls', status: 'verified' }),
+        makeSource('fast_dash', {
+          url: 'https://example.com/fast.mpd',
+          format: 'dash',
+          status: 'verified',
+          clearKey: { kidHex: '0123456789abcdef0123456789abcdef', keyHex: 'fedcba9876543210fedcba9876543210' },
+        }),
+      ],
+    },
+    {
+      timeoutMs: 800,
+      probeFn: async (src) => {
+        if (src.id === 'slow') return { latencyMs: 420, healthy: true, probedAt: '2026-12-19T00:00:00Z' };
+        if (src.id === 'dead') return { latencyMs: 800, healthy: false, probedAt: '2026-12-19T00:00:00Z' };
+        return { latencyMs: 95, healthy: true, probedAt: '2026-12-19T00:00:00Z' };
+      },
+    }
+  );
+
+  assert.equal(result.readyOnFirstClick, true);
+  assert.equal(result.healthyCount, 2);
+  assert.equal(result.rankedSources[0].id, 'fast_dash');
+  assert.equal(result.firstLatencyMs, 95);
+  assert.equal(result.preferredEngine, 'shaka');
+});
+
+test('guaranteeChannelFastPlay gracefully handles empty source lists', async () => {
+  const empty = await guaranteeChannelFastPlay({
+    channelId: 'ch_empty',
+    name: 'فارغة',
+    type: 'radio',
+    sources: [],
+  });
+  assert.equal(empty.readyOnFirstClick, false);
+  assert.equal(empty.healthyCount, 0);
+  assert.equal(empty.preferredEngine, 'html5');
+});
+
+test('findNextFocusableInDirection selects aligned spatial neighbor for TV D-pad', () => {
+  const origin = { left: 100, top: 100, right: 200, bottom: 160, width: 100, height: 60 };
+  const candidates = [
+    { id: 'right_aligned', rect: { left: 230, top: 105, right: 330, bottom: 165, width: 100, height: 60 } },
+    { id: 'right_diagonal', rect: { left: 220, top: 260, right: 320, bottom: 320, width: 100, height: 60 } },
+    { id: 'down_aligned', rect: { left: 105, top: 200, right: 205, bottom: 260, width: 100, height: 60 } },
+    { id: 'left_aligned', rect: { left: 0, top: 100, right: 80, bottom: 160, width: 80, height: 60 } },
+  ];
+
+  assert.equal(findNextFocusableInDirection(origin, candidates, 'right'), 'right_aligned');
+  assert.equal(findNextFocusableInDirection(origin, candidates, 'down'), 'down_aligned');
+  assert.equal(findNextFocusableInDirection(origin, candidates, 'left'), 'left_aligned');
+  assert.equal(findNextFocusableInDirection(origin, candidates, 'up'), null);
+});
+

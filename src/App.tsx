@@ -23,6 +23,7 @@ import type {
 } from './types/broadcast';
 import type { ChannelOverrideEntry, PublicSiteConfig } from './types/config';
 import { getAccentPalette, getSiteTemplate } from './utils/accentTheme';
+import { installTvRemoteController } from './utils/tvRemote';
 import {
   loadUserFavoritesFromFirestore,
   observeAuth,
@@ -848,6 +849,22 @@ export default function App() {
       void selectChannel(displayedChannels[activeChannelIndex + 1], false);
     }
   }, [activeChannelIndex, displayedChannels, selectChannel]);
+
+  // Android TV / Smart TV D-pad remote control navigation & media shortcuts
+  useEffect(() => {
+    if (isAdminPath(routePath)) return;
+    return installTvRemoteController({
+      onBack: () => {
+        if (tvScreen === 'player') {
+          setTvScreen('home');
+          return true;
+        }
+        return false;
+      },
+      onPrevChannel: handlePrevChannel,
+      onNextChannel: handleNextChannel,
+    });
+  }, [routePath, tvScreen, handlePrevChannel, handleNextChannel]);
 
   const activeTopicName = useMemo(() => {
     if (searchResults !== null) return `نتائج البحث: ${searchQuery}`;

@@ -6,6 +6,10 @@ import { dramaLiveService, setEmbedFallbackScraper } from './server/dramaliveSer
 import { adminStore } from './server/adminStore.ts';
 import { firecrawlScrapeEmbedUrls, silentCrawler } from './server/firecrawlCrawler.ts';
 import { fastStreamScanner } from './server/fastStreamScanner.ts';
+import {
+  guaranteeBatchFastPlay,
+  type GuaranteeBatchSummary,
+} from './server/fastPlayGuarantor.ts';
 import { optimizeChannelsBestPlayers } from './server/playerOptimizer.ts';
 import { handleLogoProxy, handleStreamProxy } from './server/proxy.ts';
 import type { BroadcastKind } from './src/types/broadcast.ts';
@@ -500,6 +504,116 @@ async function createApp() {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'تعذر إتمام الفحص السريع',
+      });
+    }
+  });
+
+  let lastFastPlaySummary: GuaranteeBatchSummary | null = null;
+
+  app.get('/api/admin/fast-play-guarantee', requireAdmin, (_req, res) => {
+    res.json({ ok: true, summary: lastFastPlaySummary });
+  });
+
+  app.post('/api/admin/fast-play-guarantee', requireAdmin, async (req, res) => {
+    try {
+      const fgCode = adminStore.getEffectiveFgCode();
+      const body = (req.body || {}) as { topicId?: unknown; limit?: unknown };
+      const topicId =
+        typeof body.topicId === 'string' && body.topicId.trim()
+          ? body.topicId.trim()
+          : 'bein_sport';
+      const limit =
+        typeof body.limit === 'number' && Number.isFinite(body.limit)
+          ? Math.max(4, Math.min(48, Math.round(body.limit)))
+          : 24;
+
+      const items: Array<{
+        channelId: string;
+        name: string;
+        type: BroadcastKind;
+        sources: import('./src/types/broadcast.ts').StreamSource[];
+      }> = [];
+      const seen = new Set<string>();
+
+      // Prioritize requested topic channels (default bein_sport) first
+      try {
+        const topicChannels = await dramaLiveService.getChannelsByTopic(
+          topicId,
+          'tv',
+          fgCode,
+          'ar',
+          false
+        );
+        for (const ch of topicChannels) {
+          if (items.length >= limit || seen.has(ch.id)) continue;
+          seen.add(ch.id);
+          const extra = adminStore.getExtraServersForChannel(ch.id);
+          let sources = [...extra, ...(ch.sources || [])];
+          if (sources.length === 0) {
+            try {
+              const resolved = await dramaLiveService.getChannelStreams(
+                ch.id,
+                'tv',
+                fgCode,
+                'ar',
+                false
+              );
+              sources = [...extra, ...resolved.sources];
+            } catch {
+              // keep empty list so guarantor flags it cleanly
+            }
+          }
+          items.push({ channelId: ch.id, name: ch.name, type: ch.type, sources });
+        }
+      } catch {
+        // fallback to indexed crawler entries
+      }
+
+      // Include custom channels & top indexed streams up to limit
+      for (const custom of adminStore.getPublicConfig().customChannels) {
+        if (items.length >= limit || seen.has(custom.id)) continue;
+        const mapped = adminStore.getCustomChannelById(custom.id);
+        if (!mapped) continue;
+        seen.add(custom.id);
+        const extra = adminStore.getExtraServersForChannel(custom.id);
+        items.push({
+          channelId: custom.id,
+          name: custom.name,
+          type: custom.type,
+          sources: [...mapped.sources, ...extra],
+        });
+      }
+
+      for (const [channelId, crawledSources] of silentCrawler.getAllIndexedStreams()) {
+        if (items.length >= limit || seen.has(channelId)) continue;
+        seen.add(channelId);
+        const extra = adminStore.getExtraServersForChannel(channelId);
+        items.push({
+          channelId,
+          name: channelId,
+          type: channelId.includes('radio') ? 'radio' : 'tv',
+          sources: [...extra, ...crawledSources],
+        });
+      }
+
+      const { assignments, summary } = await guaranteeBatchFastPlay(items, {
+        concurrency: 6,
+        timeoutMs: 820,
+      });
+
+      // Persist winning ranked engine assignments for instant first-click playback
+      adminStore.applyBulkPreferredEngines(assignments);
+      lastFastPlaySummary = summary;
+
+      res.json({
+        ok: true,
+        summary,
+        assignments,
+        config: adminStore.getAdminConfig(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'تعذر تشغيل سكريبت ضمان التشغيل الفوري',
       });
     }
   });

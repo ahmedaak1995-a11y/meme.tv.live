@@ -99,25 +99,34 @@ export function handleFirestoreError(
   return errInfo;
 }
 
-export function describeFirestoreErrorAr(error: unknown): string {
+export function describeFirestoreErrorAr(error: unknown, contextPath?: string): string {
   const raw = error instanceof Error ? error.message : String(error);
-  const lower = raw.toLowerCase();
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code
+      : '';
+  const lower = `${code} ${raw}`.toLowerCase();
+  const suffixParts: string[] = [];
+  if (contextPath) suffixParts.push(contextPath);
+  if (code) suffixParts.push(code);
+  const meta = suffixParts.length > 0 ? ` [${suffixParts.join(' · ')}]` : '';
+
   if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
-    return 'صلاحية الكتابة مرفوضة: تأكد من تسجيل الدخول بحساب Google المسؤول المعتمد (' + BOOTSTRAP_ADMIN_EMAIL + ')';
+    return `صلاحية الكتابة مرفوضة${meta}: تأكد من تسجيل الدخول بحساب Google المسؤول المعتمد (${BOOTSTRAP_ADMIN_EMAIL}) وإعادة المحاولة`;
   }
   if (lower.includes('unauthenticated')) {
-    return 'انتهت جلسة Google — أعد تسجيل الدخول بحساب المسؤول';
+    return `انتهت جلسة Google${meta} — أعد تسجيل الدخول بحساب المسؤول`;
   }
   if (lower.includes('offline') || lower.includes('unavailable')) {
-    return 'تعذر الوصول إلى قاعدة البيانات السحابية — تحقق من الاتصال بالإنترنت';
+    return `تعذر الوصول إلى قاعدة البيانات السحابية${meta} — تحقق من الاتصال بالإنترنت`;
   }
   if (lower.includes('invalid-argument') || lower.includes('exceeds')) {
-    return 'أحد الحقول غير مطابق لقواعد التحقق في قاعدة البيانات — راجع القيم والروابط';
+    return `أحد الحقول غير مطابق لقواعد التحقق في قاعدة البيانات${meta} — راجع القيم والروابط`;
   }
   if (lower.includes('resource-exhausted') || lower.includes('quota')) {
-    return 'تم الوصول للحد المؤقت لطلبات قاعدة البيانات السحابية — حاول بعد قليل';
+    return `تم الوصول للحد المؤقت لطلبات قاعدة البيانات السحابية${meta} — حاول بعد قليل`;
   }
-  return `خطأ في المزامنة السحابية: ${raw.slice(0, 140)}`;
+  return `خطأ في المزامنة السحابية${meta}: ${raw.slice(0, 140)}`;
 }
 
 export async function testFirestoreConnection(): Promise<boolean> {
@@ -173,12 +182,24 @@ export async function verifyCloudAdminAccess(): Promise<{
 }> {
   const user = auth.currentUser;
   const email = user?.email ?? null;
-  const emailVerified = Boolean(user?.emailVerified);
-  const isAuthorizedAdmin = isVerifiedAdminUser(user);
+  let emailVerified = Boolean(user?.emailVerified);
+  let tokenEmail = email;
+  let isAuthorizedAdmin = isVerifiedAdminUser(user);
 
   if (user) {
     try {
-      await user.getIdToken(true);
+      const tokenResult = await user.getIdTokenResult(true);
+      if (typeof tokenResult.claims.email === 'string') {
+        tokenEmail = tokenResult.claims.email;
+      }
+      if (typeof tokenResult.claims.email_verified === 'boolean') {
+        emailVerified = tokenResult.claims.email_verified;
+      }
+      isAuthorizedAdmin = Boolean(
+        emailVerified &&
+          tokenEmail &&
+          tokenEmail.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
+      );
     } catch {
       // ignore transient token refresh failure
     }
@@ -191,20 +212,20 @@ export async function verifyCloudAdminAccess(): Promise<{
   } catch (err) {
     return {
       ok: false,
-      email,
+      email: tokenEmail,
       emailVerified,
       isAuthorizedAdmin,
       projectId: CLOUD_PROJECT_ID,
       databaseId: CLOUD_DATABASE_ID,
       hasSiteConfigDoc: false,
-      messageAr: describeFirestoreErrorAr(err),
+      messageAr: describeFirestoreErrorAr(err, 'siteConfig/main'),
     };
   }
 
   if (!user) {
     return {
       ok: true,
-      email,
+      email: tokenEmail,
       emailVerified,
       isAuthorizedAdmin: false,
       projectId: CLOUD_PROJECT_ID,
@@ -216,24 +237,24 @@ export async function verifyCloudAdminAccess(): Promise<{
   if (!isAuthorizedAdmin) {
     return {
       ok: false,
-      email,
+      email: tokenEmail,
       emailVerified,
       isAuthorizedAdmin: false,
       projectId: CLOUD_PROJECT_ID,
       databaseId: CLOUD_DATABASE_ID,
       hasSiteConfigDoc,
-      messageAr: `الحساب الحالي (${email || 'غير معروف'}) ليس حساب المسؤول المعتمد (${BOOTSTRAP_ADMIN_EMAIL})`,
+      messageAr: `الحساب الحالي (${tokenEmail || 'غير معروف'} · موثق: ${emailVerified ? 'نعم' : 'لا'}) ليس حساب المسؤول المعتمد (${BOOTSTRAP_ADMIN_EMAIL})`,
     };
   }
   return {
     ok: true,
-    email,
+    email: tokenEmail,
     emailVerified,
     isAuthorizedAdmin: true,
     projectId: CLOUD_PROJECT_ID,
     databaseId: CLOUD_DATABASE_ID,
     hasSiteConfigDoc,
-    messageAr: `تم التحقق بنجاح: الحساب المسؤول (${email}) متصل ومخوّل بالكتابة على السحابة`,
+    messageAr: `تم التحقق بنجاح: الحساب المسؤول (${tokenEmail}) متصل وموثق ومخوّل بالكتابة على السحابة`,
   };
 }
 
@@ -660,14 +681,20 @@ export async function syncAllChannelOverridesToFirestore(
   }
 
   if (pruneRemoved) {
-    const existingSnap = await getDocsFromServer(collection(db, 'channelOverrides'));
-    const toDelete = existingSnap.docs.filter((d) => !keepIds.has(d.id));
-    for (let i = 0; i < toDelete.length; i += CHUNK_SIZE) {
-      const batch = writeBatch(db);
-      for (const d of toDelete.slice(i, i + CHUNK_SIZE)) {
-        batch.delete(d.ref);
+    try {
+      const existingSnap = await getDocsFromServer(collection(db, 'channelOverrides'));
+      const toDelete = existingSnap.docs.filter(
+        (d) => !keepIds.has(d.id) && /^[a-zA-Z0-9._-]{2,120}$/.test(d.id)
+      );
+      for (const d of toDelete) {
+        try {
+          await deleteDoc(d.ref);
+        } catch {
+          // Skip legacy undeletable orphan document without aborting valid sync
+        }
       }
-      await batch.commit();
+    } catch {
+      // Non-fatal prune failure
     }
   }
   return entries.length;
@@ -737,14 +764,20 @@ export async function syncAllCustomChannelsToFirestore(
     count += 1;
   }
   if (pruneRemoved) {
-    const existingSnap = await getDocsFromServer(collection(db, 'customChannels'));
-    const toDelete = existingSnap.docs.filter((d) => !keepIds.has(d.id));
-    for (let i = 0; i < toDelete.length; i += 400) {
-      const batch = writeBatch(db);
-      for (const d of toDelete.slice(i, i + 400)) {
-        batch.delete(d.ref);
+    try {
+      const existingSnap = await getDocsFromServer(collection(db, 'customChannels'));
+      const toDelete = existingSnap.docs.filter(
+        (d) => !keepIds.has(d.id) && /^[a-zA-Z0-9_-]{2,80}$/.test(d.id)
+      );
+      for (const d of toDelete) {
+        try {
+          await deleteDoc(d.ref);
+        } catch {
+          // Skip legacy undeletable orphan document
+        }
       }
-      await batch.commit();
+    } catch {
+      // Non-fatal prune failure
     }
   }
   return count;
@@ -829,14 +862,20 @@ export async function syncAllExtraServersToFirestore(
   }
 
   if (pruneRemoved) {
-    const existingSnap = await getDocsFromServer(collection(db, 'extraServers'));
-    const toDelete = existingSnap.docs.filter((d) => !keepIds.has(d.id));
-    for (let i = 0; i < toDelete.length; i += 400) {
-      const batch = writeBatch(db);
-      for (const d of toDelete.slice(i, i + 400)) {
-        batch.delete(d.ref);
+    try {
+      const existingSnap = await getDocsFromServer(collection(db, 'extraServers'));
+      const toDelete = existingSnap.docs.filter(
+        (d) => !keepIds.has(d.id) && /^[a-zA-Z0-9._-]{2,120}$/.test(d.id)
+      );
+      for (const d of toDelete) {
+        try {
+          await deleteDoc(d.ref);
+        } catch {
+          // Skip legacy undeletable orphan document
+        }
       }
-      await batch.commit();
+    } catch {
+      // Non-fatal prune failure
     }
   }
   return totalGroups;

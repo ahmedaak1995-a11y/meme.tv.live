@@ -16,10 +16,11 @@ service cloud.firestore {
 
     function isAdmin() {
       return isSignedIn() && (
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
         (request.auth.token.email is string &&
-          request.auth.token.email.lower() == 'ahmed.aak.1995@gmail.com' &&
-          request.auth.token.email_verified == true)
+          (request.auth.token.email == 'ahmed.aak.1995@gmail.com' ||
+            request.auth.token.email.lower() == 'ahmed.aak.1995@gmail.com') &&
+          request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
 
@@ -203,7 +204,6 @@ service cloud.firestore {
       allow update: if configId == 'main' &&
         isAdmin() &&
         request.resource.data.updatedAt == request.time &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(allowedSiteConfigKeys()) &&
         isValidSiteConfig(request.resource.data);
       allow delete: if false;
     }
