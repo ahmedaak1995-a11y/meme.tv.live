@@ -52,6 +52,7 @@ export interface StreamSource {
   isIndependentHost?: boolean;
   compatibleEngines?: PlayerEngineId[];
   recommendedEngine?: PlayerEngineId;
+  engineLatencyEstimates?: Record<string, number>;
 }
 
 export interface BroadcastChannel {

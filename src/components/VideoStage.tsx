@@ -35,6 +35,7 @@ import type {
   WatermarkSize,
 } from '../types/config';
 import { getAccentPalette, getSiteTemplate } from '../utils/accentTheme';
+import { engineBenchmarker } from '../utils/engineBenchmarker';
 import {
   ENGINE_LABELS,
   formatResolutionBadge,
@@ -677,30 +678,44 @@ export function VideoStage({
   const isRadioOrAudio =
     channel?.type === 'radio' || activeSource?.format === 'audio';
 
+  const engineStartTsRef = useRef<number>(Date.now());
+
   const compatibleEngines = useMemo<ConcretePlayerEngine[]>(() => {
     const local = getCompatibleEngines(activeSource, isRadioOrAudio);
     const serverProvided = (activeSource?.compatibleEngines || []).filter(
       (eng): eng is ConcretePlayerEngine => eng !== 'auto'
     );
-    if (serverProvided.length === 0) return local;
-    const merged = new Set<ConcretePlayerEngine>([...serverProvided, ...local]);
-    return Array.from(merged);
+    const merged = Array.from(new Set<ConcretePlayerEngine>([...serverProvided, ...local]));
+    if (!activeSource?.url) return merged;
+    return engineBenchmarker.rankEnginesBySpeed(activeSource.url, merged);
   }, [activeSource, isRadioOrAudio]);
 
   // Determine initial engine whenever channel, stream identity, or preferredEngine changes
   useEffect(() => {
+    // Auto mode picks the fastest benchmarked working engine for THIS server
+    const fastestBenchmarked =
+      preferredEngine === 'auto' && activeSource?.url
+        ? engineBenchmarker.pickFastestEngine(activeSource.url, compatibleEngines)
+        : null;
     const serverRecommended =
       activeSource?.recommendedEngine && activeSource.recommendedEngine !== 'auto'
         ? activeSource.recommendedEngine
         : undefined;
+    const hasMeasuredSpeed =
+      fastestBenchmarked && activeSource?.url
+        ? engineBenchmarker.getEstimatedMs(activeSource.url, fastestBenchmarked) !== null
+        : false;
     const channelOptimal =
       preferredEngine === 'auto'
-        ? serverRecommended ||
-          (channel?.preferredEngine && channel.preferredEngine !== 'auto'
-            ? channel.preferredEngine
-            : preferredEngine)
+        ? hasMeasuredSpeed && fastestBenchmarked
+          ? fastestBenchmarked
+          : serverRecommended ||
+            (channel?.preferredEngine && channel.preferredEngine !== 'auto'
+              ? channel.preferredEngine
+              : fastestBenchmarked || preferredEngine)
         : preferredEngine;
     const initial = resolveInitialEngine(channelOptimal, activeSource, isRadioOrAudio);
+    engineStartTsRef.current = Date.now();
     if (initial) {
       setActiveEngine(initial);
       triedEnginesRef.current = [initial];
@@ -748,20 +763,27 @@ export function VideoStage({
   const tryFailoverOrError = useCallback(
     (reason: string) => {
       const src = activeSourceRef.current;
-      // 1. In auto mode, cascade through compatible engines on this server (including webplayer for DRM/DASH if needed)
+      // Record failure so this slow/broken engine is automatically deprioritized for this server
+      if (src?.url && activeEngine) {
+        engineBenchmarker.recordFailure(src.url, activeEngine);
+      }
+
+      // 1. In auto mode, automatically rotate through ALL remaining compatible working engines
+      // ordered by fastest startup latency FIRST (before switching servers)
       if (preferredEngine === 'auto' && src) {
-        const allowWebPlayer = Boolean(src.format === 'dash' || src.clearKey);
-        const nextEng = getNextFallbackEngine(
-          src,
-          isRadioOrAudio,
-          triedEnginesRef.current,
-          allowWebPlayer
-        );
-        if (nextEng) {
-          triedEnginesRef.current = [...triedEnginesRef.current, nextEng];
+        const fastestNext = src.url
+          ? engineBenchmarker.pickFastestEngine(
+              src.url,
+              compatibleEngines,
+              triedEnginesRef.current
+            )
+          : getNextFallbackEngine(src, isRadioOrAudio, triedEnginesRef.current, true);
+        if (fastestNext) {
+          triedEnginesRef.current = [...triedEnginesRef.current, fastestNext];
+          engineStartTsRef.current = Date.now();
           setIsFatalError(false);
-          setStreamError(`جارٍ التبديل السريع إلى مشغل ${ENGINE_LABELS[nextEng]}...`);
-          setActiveEngine(nextEng);
+          setStreamError(`تحويل تلقائي سريع إلى مشغل ${ENGINE_LABELS[fastestNext]}...`);
+          setActiveEngine(fastestNext);
           return;
         }
       }
@@ -802,6 +824,8 @@ export function VideoStage({
       }
     },
     [
+      activeEngine,
+      compatibleEngines,
       preferredEngine,
       isRadioOrAudio,
       autoFailoverEnabled,
@@ -1002,6 +1026,12 @@ export function VideoStage({
     };
 
     const onVideoPlaying = () => {
+      if (!hasPlayed && activeSource?.url && activeEngine) {
+        const elapsed = Date.now() - engineStartTsRef.current;
+        if (elapsed >= 50 && elapsed <= 20_000) {
+          engineBenchmarker.recordStartup(activeSource.url, activeEngine, elapsed);
+        }
+      }
       hasPlayed = true;
       clearWatchTimers();
       setIsBuffering(false);
@@ -1029,8 +1059,8 @@ export function VideoStage({
           if (!cancelled && !video.paused && video.readyState < 3) {
             tryFailoverOrError('توقف البث');
           }
-        }, 13000);
-      }, 11000);
+        }, 5500);
+      }, 4500);
     };
 
     video.addEventListener('playing', onVideoPlaying);
@@ -1795,12 +1825,16 @@ export function VideoStage({
               .map((eng) => {
                 const isManuallySelected = preferredEngine === eng;
                 const isRunning = activeEngine === eng;
+                const measuredMs = activeSource?.url
+                  ? engineBenchmarker.getEstimatedMs(activeSource.url, eng)
+                  : null;
+                const estMs = measuredMs ?? activeSource?.engineLatencyEstimates?.[eng] ?? null;
                 return (
                   <button
                     key={eng}
                     type="button"
                     onClick={() => handleSelectEngine(eng)}
-                    className={`shrink-0 whitespace-nowrap rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                    className={`shrink-0 whitespace-nowrap rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors inline-flex items-center gap-1.5 ${
                       isManuallySelected
                         ? 'bg-blue-600 text-white'
                         : isRunning
@@ -1808,7 +1842,10 @@ export function VideoStage({
                           : 'border border-white/[0.08] bg-[#161922] text-slate-300 hover:bg-[#1E222E] hover:text-white'
                     }`}
                   >
-                    {ENGINE_LABELS[eng]}
+                    <span>{ENGINE_LABELS[eng]}</span>
+                    {estMs !== null && (
+                      <span className="font-mono-num text-[10px] opacity-80">{estMs}ms</span>
+                    )}
                   </button>
                 );
               })}

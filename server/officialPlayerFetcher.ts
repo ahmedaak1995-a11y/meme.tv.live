@@ -206,6 +206,18 @@ export async function resolveOfficialPlayerBundle(
   return bundle;
 }
 
+export function pruneOfficialPlayerCache(): number {
+  const now = Date.now();
+  let removed = 0;
+  for (const [key, entry] of bundleCache.entries()) {
+    if (now >= entry.expiresAt) {
+      bundleCache.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
 export function clearOfficialPlayerCache(): void {
   bundleCache.clear();
 }

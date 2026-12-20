@@ -1517,6 +1517,30 @@ export class DramaLiveService {
     };
   }
 
+  pruneExpiredCaches(): number {
+    const now = Date.now();
+    let removed = 0;
+    for (const [k, v] of this.topicsCache.entries()) {
+      if (now - v.fetchedAt >= TOPICS_TTL_MS) {
+        this.topicsCache.delete(k);
+        removed += 1;
+      }
+    }
+    for (const [k, v] of this.channelsCache.entries()) {
+      if (now - v.fetchedAt >= CHANNELS_TTL_MS) {
+        this.channelsCache.delete(k);
+        removed += 1;
+      }
+    }
+    for (const [k, v] of this.streamsCache.entries()) {
+      if (now - v.fetchedAt >= STREAMS_TTL_MS) {
+        this.streamsCache.delete(k);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
   clearCaches(): void {
     this.topicsCache.clear();
     this.channelsCache.clear();

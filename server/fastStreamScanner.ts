@@ -67,10 +67,30 @@ export function enrichSourcesWithDiversityAndEngines(
   const primaryIndependent: StreamSource[] = [];
   const sameHostBackups: StreamSource[] = [];
 
+  const engineOverheadMs: Record<string, number> = {
+    hlsjs: 45,
+    html5: 35,
+    shaka: 80,
+    clappr: 110,
+    embed: 180,
+    webplayer: 210,
+  };
+
   for (const raw of sources) {
     const host = extractOriginHost(raw.url);
     const engines = getWorkingEnginesForSource(raw, isRadioOrAudio);
-    const recommended = engines[0] || (raw.format === 'iframe' ? 'embed' : 'hlsjs');
+    const baseLat =
+      typeof raw.latencyMs === 'number' && Number.isFinite(raw.latencyMs) && raw.latencyMs > 0
+        ? raw.latencyMs
+        : 450;
+    const engineLatencyEstimates: Record<string, number> = {};
+    for (const eng of engines) {
+      engineLatencyEstimates[eng] = baseLat + (engineOverheadMs[eng] ?? 95);
+    }
+    const sortedByEst = [...engines].sort(
+      (a, b) => (engineLatencyEstimates[a] ?? 9999) - (engineLatencyEstimates[b] ?? 9999)
+    );
+    const recommended = sortedByEst[0] || (raw.format === 'iframe' ? 'embed' : 'hlsjs');
     const isIndependent = host ? !seenHosts.has(host) : true;
     if (host && isIndependent) {
       seenHosts.add(host);
@@ -80,8 +100,9 @@ export function enrichSourcesWithDiversityAndEngines(
       ...raw,
       originHost: host || raw.originHost || '',
       isIndependentHost: isIndependent,
-      compatibleEngines: engines,
+      compatibleEngines: sortedByEst,
       recommendedEngine: raw.recommendedEngine || recommended,
+      engineLatencyEstimates,
     };
 
     if (isIndependent) {
@@ -384,6 +405,18 @@ class FastStreamScanner {
 
   getStats(): FastScanStats {
     return { ...this.stats };
+  }
+
+  pruneStaleEntries(): number {
+    const now = Date.now();
+    let removed = 0;
+    for (const [channelId, slot] of this.cache.entries()) {
+      if (now - slot.fetchedAt > STALE_TTL_MS || slot.sources.length === 0) {
+        this.cache.delete(channelId);
+        removed += 1;
+      }
+    }
+    return removed;
   }
 
   clear(): void {

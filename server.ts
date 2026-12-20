@@ -11,6 +11,7 @@ import {
   type GuaranteeBatchSummary,
 } from './server/fastPlayGuarantor.ts';
 import { beinRepairEngine } from './server/beinRepairEngine.ts';
+import { autoStreamOrchestrator } from './server/autoStreamOrchestrator.ts';
 import {
   clearOfficialPlayerCache,
   pickFastestFirstPlayIndex,
@@ -339,6 +340,10 @@ async function createApp() {
 
   app.get('/api/bein/status', (_req, res) => {
     res.json({ summary: beinRepairEngine.getSummary() });
+  });
+
+  app.get('/api/automation/status', (_req, res) => {
+    res.json({ automation: autoStreamOrchestrator.getStatus(), bein: beinRepairEngine.getSummary() });
   });
 
   // Real Android App REST API v1 — Authenticated via persistent X-API-Key header
@@ -901,6 +906,17 @@ async function createApp() {
     }
   });
 
+  app.post('/api/admin/automation/run', requireAdmin, async (_req, res) => {
+    try {
+      const automation = await autoStreamOrchestrator.runFullCycle(true);
+      res.json({ ok: true, automation, bein: beinRepairEngine.getSummary() });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'تعذر تشغيل دورة الأتمتة الكاملة',
+      });
+    }
+  });
+
   app.get('/api/admin/api-key', requireAdmin, (req, res) => {
     const proto = req.header('x-forwarded-proto') || req.protocol || 'https';
     const host = req.header('x-forwarded-host') || req.get('host') || 'localhost:3000';
@@ -982,6 +998,7 @@ async function createApp() {
     console.log(`MEMI TV server listening on http://0.0.0.0:${PORT}`);
     silentCrawler.startScheduler();
     beinRepairEngine.startScheduler();
+    autoStreamOrchestrator.startAll();
   });
 }
 

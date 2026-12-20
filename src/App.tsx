@@ -13,6 +13,7 @@ import { AdminPanel } from './components/AdminPanel';
 import { AndroidTvHome } from './components/AndroidTvHome';
 import { CategorySidebar } from './components/CategorySidebar';
 import { ChannelCard } from './components/ChannelCard';
+import { SportsIntro } from './components/SportsIntro';
 import { VideoStage } from './components/VideoStage';
 import type {
   BroadcastChannel,
@@ -23,6 +24,7 @@ import type {
 } from './types/broadcast';
 import type { ChannelOverrideEntry, PublicSiteConfig } from './types/config';
 import { getAccentPalette, getSiteTemplate } from './utils/accentTheme';
+import { selectFastestServerAndEngine } from './utils/autoServerSelector';
 import { installTvRemoteController } from './utils/tvRemote';
 
 const DEFAULT_FG_CODE = '232425';
@@ -91,6 +93,7 @@ export default function App() {
   const [activeOfficialPlayerUrl, setActiveOfficialPlayerUrl] = useState<string | null>(null);
   const [loadingStreams, setLoadingStreams] = useState<boolean>(false);
   const [brandIconFailed, setBrandIconFailed] = useState<boolean>(false);
+  const [introDone, setIntroDone] = useState<boolean>(() => isAdminPath(window.location.pathname));
 
   const [favorites, setFavorites] = useState<BroadcastChannel[]>(() =>
     readStoredChannels(STORAGE_FAVS_KEY, LEGACY_FAVS_KEY)
@@ -241,17 +244,28 @@ export default function App() {
                     setActiveSources([...prevSources, ...newOnes]);
                   }
                 } else {
+                  const autoPick = selectFastestServerAndEngine(
+                    payload.sources,
+                    channel.type === 'radio'
+                  );
                   setActiveSources(payload.sources);
-                  setActiveSourceIndex(payload.primarySourceIndex ?? 0);
+                  setActiveSourceIndex(autoPick.sourceIndex);
                 }
               } else {
+                const autoPick = selectFastestServerAndEngine(
+                  payload.sources,
+                  channel.type === 'radio',
+                  { preferredEngine: payload.preferredEngine }
+                );
                 setActiveSources(payload.sources);
                 const bestStartIdx =
-                  typeof payload.primarySourceIndex === 'number' &&
-                  payload.primarySourceIndex >= 0 &&
-                  payload.primarySourceIndex < payload.sources.length
-                    ? payload.primarySourceIndex
-                    : 0;
+                  autoPick.sourceIndex >= 0 && autoPick.sourceIndex < payload.sources.length
+                    ? autoPick.sourceIndex
+                    : typeof payload.primarySourceIndex === 'number' &&
+                        payload.primarySourceIndex >= 0 &&
+                        payload.primarySourceIndex < payload.sources.length
+                      ? payload.primarySourceIndex
+                      : 0;
                 setActiveSourceIndex(bestStartIdx);
               }
             }
@@ -671,6 +685,13 @@ export default function App() {
 
   return (
     <div className={`min-h-screen ${template.pageBg} text-slate-100 flex pb-16 md:pb-0`}>
+      {!introDone && (
+        <SportsIntro
+          logoUrl={brandIconSrc}
+          siteName={siteName}
+          onComplete={() => setIntroDone(true)}
+        />
+      )}
       {/* Android Material 3 Navigation Rail (Desktop / Tablet / Android TV) */}
       <aside
         aria-label="قائمة تنقل أندرويد"

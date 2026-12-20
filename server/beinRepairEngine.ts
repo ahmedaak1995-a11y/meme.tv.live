@@ -10,7 +10,7 @@ import { chooseBestEngineForSources } from './playerOptimizer.ts';
 const DATA_DIR = path.resolve(process.cwd(), 'server', 'data');
 const REPAIR_STATUS_FILE = path.resolve(DATA_DIR, 'bein-repair-status.json');
 const BEIN_TOPIC_IDS = ['bein_sport', 'bein_entir'];
-const REPAIR_INTERVAL_MS = 25_000;
+const REPAIR_INTERVAL_MS = 15_000;
 
 function ensureDataDir(): void {
   if (!fs.existsSync(DATA_DIR)) {
