@@ -1,0 +1,53 @@
+
+name: Build MEME TV APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "android-tv-apk/**"
+      - ".github/workflows/build-meme-tv-apk.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Build APK
+        working-directory: android-tv-apk
+        env:
+          APP_URL: https://memetv.ai.studio
+          API_KEY: ${{ secrets.MEME_API_KEY }}
+        run: |
+          gradle --no-daemon assembleDebug \
+            -PAPP_URL="$APP_URL" \
+            -PX_API_KEY="$API_KEY"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MEME-TV-APK
+          path: android-tv-apk/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14
