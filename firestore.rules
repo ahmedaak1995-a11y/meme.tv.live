@@ -1,0 +1,257 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 1: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Auth Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedAdminEmail() {
+      return isSignedIn()
+        && request.auth.token.email == 'ahmed.aak.1995@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedAdminEmail()
+        || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    // ID & String Validators
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 120 && id.matches('^[a-zA-Z0-9._-]+$');
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isOptionalNumber(data, field, minVal, maxVal) {
+      return !(field in data) || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isOptionalList(data, field, maxItems) {
+      return !(field in data) || (data[field] is list && data[field].size() <= maxItems);
+    }
+
+    function hasNoSecrets(data) {
+      return !('xApiKey' in data)
+        && !('password' in data)
+        && !('passwordHash' in data)
+        && !('passwordSalt' in data)
+        && !('token' in data);
+    }
+
+    function isValidPublicConfig(data) {
+      let allowedKeys = [
+        'siteName', 'siteBrandTag', 'siteSubtitle', 'copyrightText', 'logoUrl',
+        'heroTitle', 'heroSubtitle', 'siteTemplate', 'accentPreset', 'motionEnabled',
+        'defaultEngine', 'smartAbrEnabled', 'maxQualityCap', 'autoFailoverEnabled',
+        'lockPlayingStream', 'watchdogEnabled', 'fastScanEnabled', 'prefetchOnHoverEnabled',
+        'autoPlayOnSelect', 'defaultMuted', 'fgCode', 'syncIntervalSeconds',
+        'defaultTopicId', 'pinnedTopicIds', 'hiddenTopicIds', 'hiddenChannelIds',
+        'featuredChannelIds', 'watermarkEnabled', 'watermarkUrl', 'watermarkPosition',
+        'watermarkOpacity', 'overlayTextEnabled', 'overlayText', 'schemaVersion', 'updatedAt'
+      ];
+      return hasNoSecrets(data)
+        && data.keys().hasAll(['siteName', 'siteBrandTag', 'fgCode', 'schemaVersion', 'updatedAt'])
+        && data.keys().hasOnly(allowedKeys)
+        && data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 60
+        && data.siteBrandTag is string && data.siteBrandTag.size() >= 1 && data.siteBrandTag.size() <= 40
+        && data.fgCode is string && data.fgCode.size() >= 1 && data.fgCode.size() <= 40
+        && data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 100
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64
+        && isOptionalString(data, 'siteSubtitle', 260)
+        && isOptionalString(data, 'copyrightText', 180)
+        && isOptionalString(data, 'logoUrl', 1024)
+        && isOptionalString(data, 'heroTitle', 120)
+        && isOptionalString(data, 'heroSubtitle', 300)
+        && isOptionalString(data, 'siteTemplate', 40)
+        && isOptionalString(data, 'accentPreset', 30)
+        && isOptionalBool(data, 'motionEnabled')
+        && isOptionalString(data, 'defaultEngine', 30)
+        && isOptionalBool(data, 'smartAbrEnabled')
+        && isOptionalString(data, 'maxQualityCap', 20)
+        && isOptionalBool(data, 'autoFailoverEnabled')
+        && isOptionalBool(data, 'lockPlayingStream')
+        && isOptionalBool(data, 'watchdogEnabled')
+        && isOptionalBool(data, 'fastScanEnabled')
+        && isOptionalBool(data, 'prefetchOnHoverEnabled')
+        && isOptionalBool(data, 'autoPlayOnSelect')
+        && isOptionalBool(data, 'defaultMuted')
+        && isOptionalNumber(data, 'syncIntervalSeconds', 10, 600)
+        && isOptionalString(data, 'defaultTopicId', 80)
+        && isOptionalList(data, 'pinnedTopicIds', 60)
+        && isOptionalList(data, 'hiddenTopicIds', 250)
+        && isOptionalList(data, 'hiddenChannelIds', 500)
+        && isOptionalList(data, 'featuredChannelIds', 60)
+        && isOptionalBool(data, 'watermarkEnabled')
+        && isOptionalString(data, 'watermarkUrl', 1024)
+        && isOptionalString(data, 'watermarkPosition', 30)
+        && isOptionalNumber(data, 'watermarkOpacity', 0, 1)
+        && isOptionalBool(data, 'overlayTextEnabled')
+        && isOptionalString(data, 'overlayText', 320);
+    }
+
+    function isValidAdminMeta(data) {
+      let allowedKeys = [
+        'adminEmail', 'xApiKeyHint', 'syncStatus',
+        'totalOverrides', 'totalCustomChannels', 'totalExtraServerGroups', 'updatedAt'
+      ];
+      return hasNoSecrets(data)
+        && data.keys().hasAll(['adminEmail', 'syncStatus', 'updatedAt'])
+        && data.keys().hasOnly(allowedKeys)
+        && data.adminEmail is string && data.adminEmail.size() >= 3 && data.adminEmail.size() <= 160
+        && data.syncStatus is string && data.syncStatus.size() >= 1 && data.syncStatus.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64
+        && isOptionalString(data, 'xApiKeyHint', 32)
+        && isOptionalNumber(data, 'totalOverrides', 0, 10000)
+        && isOptionalNumber(data, 'totalCustomChannels', 0, 5000)
+        && isOptionalNumber(data, 'totalExtraServerGroups', 0, 5000);
+    }
+
+    function isValidChannelOverride(data, channelId) {
+      let allowedKeys = ['channelId', 'name', 'logoUrl', 'preferredEngine', 'updatedAt'];
+      return data.keys().hasAll(['channelId', 'updatedAt'])
+        && data.keys().hasOnly(allowedKeys)
+        && data.channelId == channelId
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64
+        && isOptionalString(data, 'name', 120)
+        && isOptionalString(data, 'logoUrl', 1024)
+        && isOptionalString(data, 'preferredEngine', 30);
+    }
+
+    function isValidCustomChannel(data, channelId) {
+      let allowedKeys = ['id', 'name', 'topicId', 'type', 'logoUrl', 'featured', 'servers', 'updatedAt'];
+      return data.keys().hasAll(['id', 'name', 'topicId', 'type', 'servers', 'updatedAt'])
+        && data.keys().hasOnly(allowedKeys)
+        && data.id == channelId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.topicId is string && data.topicId.size() >= 1 && data.topicId.size() <= 80
+        && (data.type == 'tv' || data.type == 'radio')
+        && data.servers is list && data.servers.size() >= 1 && data.servers.size() <= 16
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64
+        && isOptionalString(data, 'logoUrl', 1024)
+        && isOptionalBool(data, 'featured');
+    }
+
+    function isValidExtraServers(data, channelId) {
+      let allowedKeys = ['channelId', 'servers', 'updatedAt'];
+      return data.keys().hasAll(['channelId', 'servers', 'updatedAt'])
+        && data.keys().hasOnly(allowedKeys)
+        && data.channelId == channelId
+        && data.servers is list && data.servers.size() <= 24
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64;
+    }
+
+    function isValidBeinStatus(data, channelId) {
+      let allowedKeys = [
+        'channelId', 'name', 'totalServers', 'healthyServers', 'repairedCount',
+        'fastestLatencyMs', 'recommendedEngine', 'status', 'updatedAt'
+      ];
+      return data.keys().hasAll(['channelId', 'name', 'recommendedEngine', 'status', 'updatedAt'])
+        && data.keys().hasOnly(allowedKeys)
+        && data.channelId == channelId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.recommendedEngine is string && data.recommendedEngine.size() >= 1 && data.recommendedEngine.size() <= 30
+        && (data.status == 'ready' || data.status == 'fallback' || data.status == 'empty')
+        && data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64
+        && isOptionalNumber(data, 'totalServers', 0, 200)
+        && isOptionalNumber(data, 'healthyServers', 0, 200)
+        && isOptionalNumber(data, 'repairedCount', 0, 200)
+        && isOptionalNumber(data, 'fastestLatencyMs', 0, 60000);
+    }
+
+    function isValidFavorite(data, userId, channelId) {
+      let allowedKeys = ['userId', 'channelId', 'name', 'topicId', 'type', 'logoUrl', 'addedAt'];
+      return data.keys().hasAll(['userId', 'channelId', 'name', 'topicId', 'type', 'addedAt'])
+        && data.keys().hasOnly(allowedKeys)
+        && data.userId == userId
+        && data.channelId == channelId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.topicId is string && data.topicId.size() >= 1 && data.topicId.size() <= 80
+        && (data.type == 'tv' || data.type == 'radio')
+        && data.addedAt is string && data.addedAt.size() >= 10 && data.addedAt.size() <= 64
+        && isOptionalString(data, 'logoUrl', 1024);
+    }
+
+    // Startup connectivity check
+    match /test/connection {
+      allow get: if true;
+      allow list, create, update, delete: if false;
+    }
+
+    // Public configuration (single doc get only; zero list; admin write only)
+    match /config/public {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isAdmin() && isValidPublicConfig(request.resource.data);
+      allow delete: if false;
+    }
+
+    // Admin-only sync metadata
+    match /config/admin {
+      allow get: if isAdmin();
+      allow list: if false;
+      allow create, update: if isAdmin() && isValidAdminMeta(request.resource.data);
+      allow delete: if false;
+    }
+
+    // Admins lookup collection (no client writes)
+    match /admins/{uid} {
+      allow get: if isAdmin() && isValidId(uid);
+      allow list, create, update, delete: if false;
+    }
+
+    // Channel overrides (public catalog read, admin write)
+    match /channelOverrides/{channelId} {
+      allow get, list: if true;
+      allow create, update: if isAdmin() && isValidId(channelId) && isValidChannelOverride(request.resource.data, channelId);
+      allow delete: if isAdmin() && isValidId(channelId);
+    }
+
+    // Custom channels (public catalog read, admin write)
+    match /customChannels/{channelId} {
+      allow get, list: if true;
+      allow create, update: if isAdmin() && isValidId(channelId) && isValidCustomChannel(request.resource.data, channelId);
+      allow delete: if isAdmin() && isValidId(channelId);
+    }
+
+    // Extra backup servers per channel (public catalog read, admin write)
+    match /extraServers/{channelId} {
+      allow get, list: if true;
+      allow create, update: if isAdmin() && isValidId(channelId) && isValidExtraServers(request.resource.data, channelId);
+      allow delete: if isAdmin() && isValidId(channelId);
+    }
+
+    // Automated beIN Sports repair snapshots (public read, admin write)
+    match /beinStatus/{channelId} {
+      allow get, list: if true;
+      allow create, update: if isAdmin() && isValidId(channelId) && isValidBeinStatus(request.resource.data, channelId);
+      allow delete: if isAdmin() && isValidId(channelId);
+    }
+
+    // Per-user private favorites (strictly owner-isolated)
+    match /users/{userId}/favorites/{channelId} {
+      allow get: if isOwner(userId) && isValidId(channelId) && resource.data.userId == request.auth.uid;
+      allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+      allow create, update: if isOwner(userId) && isValidId(channelId) && isValidFavorite(request.resource.data, userId, channelId);
+      allow delete: if isOwner(userId) && isValidId(channelId) && resource.data.userId == request.auth.uid;
+    }
+  }
+}

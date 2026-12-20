@@ -1,39 +1,33 @@
-# Security Spec — MEMI TV Firestore
+# MEMI TV Firestore Security Specification
 
-## 1. Access Control Model
-- **Admin identity (`isAdmin()`)**:
-  - `request.auth != null && (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) || (request.auth.token.email == 'ahmed.aak.1995@gmail.com' && request.auth.token.email_verified == true))`
-- **Owner identity (`isOwner(userId)`)**:
-  - `request.auth != null && request.auth.uid == userId`
-- **Global deny catch-all**: `match /{document=**} { allow read, write: if false; }`
+## Phase 0 Invariants
+1. **Default Deny**: Catch-all rule denies all reads and writes unless explicitly matched below.
+2. **Verified Admin Gate**: `isAdmin()` requires `request.auth != null` AND either:
+   - `request.auth.token.email == 'ahmed.aak.1995@gmail.com'` AND `request.auth.token.email_verified == true`, OR
+   - `exists(/databases/$(database)/documents/admins/$(request.auth.uid))`.
+3. **Zero Secrets in Firestore**:
+   - `/config/public` explicitly forbids keys `xApiKey`, `password`, `passwordHash`, `passwordSalt`, `token`.
+   - `/config/admin` stores only `xApiKeyHint` (masked), never the raw key.
+4. **Public Read Scope**:
+   - Only `/config/public` (get), `/channelOverrides`, `/customChannels`, `/extraServers`, `/beinStatus`, and `/test/connection` (get) are readable without sign-in so the broadcast UI hydrates seamlessly.
+   - `/config/admin` and `/admins/{uid}` are strictly admin-only.
+5. **Owner Isolation**:
+   - `/users/{userId}/favorites/{channelId}` requires `request.auth.uid == userId` AND `userId` field equals `request.auth.uid` on both read/list and write.
+6. **Input & Bounds Validation**:
+   - Document IDs restricted by `^[a-zA-Z0-9._-]{1,120}$`.
+   - Strict `hasAll`, `hasOnly`, string `.size()`, numeric ranges, and array `.size()` caps on every write.
+   - `updatedAt` / `addedAt` must be ISO strings or server timestamps bounded properly.
 
-## 2. Collection Rules & Data Invariants
-1. `/siteConfig/{configId}` (only `configId == 'main'`):
-   - **Read**: `allow get: if configId == 'main'; allow list: if false;` (Zero PII/secrets stored here: only public branding, template, watermark settings, curation lists, and playback defaults).
-   - **Write (create/update)**: `isAdmin()`, strict field allowlist via `hasOnly(...)`, bounded strings (never base64 images > 512 chars on URL fields), numeric ranges (`watermarkOpacity` in `[0.15, 1]`, `watermarkX`/`watermarkY` in `[4, 96]`, `watermarkScale` in `[0.5, 2.2]`, `watermarkVisibleSec` in `[1, 300]`, `watermarkHiddenSec` in `[0, 600]`, `watermarkInitialDelaySec` in `[0, 300]`, `watermarkRepeatCount` in `[0, 50]`), valid enums for `siteTemplate`, `accentPreset`, `watermarkPosition`, `watermarkSize`, `watermarkAnimation`, `watermarkDisplayMode`, `watermarkTransition`.
-   - **Delete**: `false`.
-2. `/customChannels/{channelId}`:
-   - **Read**: `allow get, list: if true;` (non-PII public channel catalog).
-   - **Write**: `isAdmin()`, valid ID regex `^[a-zA-Z0-9_-]{3,80}$`, bounded `name` (`1..80`), `topicId` (`1..80`), `type` in `['tv', 'radio']`, `servers` list size `1..20`.
-3. `/userFavorites/{userId}/channels/{channelId}`:
-   - **Read/Write**: `isOwner(userId)` only (no cross-user reads or enumeration). Bounded `channelId`, `name` (`1..120`), `topicId` (`<= 80`), `type` in `['tv', 'radio']`, `logoUrl` (`<= 512`).
-4. `/admins/{uid}`:
-   - **Read**: `isOwner(uid)` only.
-   - **Write**: `false` (provisioned via Firebase Console / Admin only).
-5. `/test/{docId}`:
-   - **Read**: `allow get: if docId == 'connection';` (connectivity probe only, zero PII).
-   - **Write**: `false`.
-
-## 3. Dirty Dozen Adversarial Checks
-1. Unauthenticated write to `/siteConfig/main` -> DENIED.
-2. Authenticated non-admin write to `/siteConfig/main` -> DENIED.
-3. Authenticated user with unverified email spoofing admin email -> DENIED (`email_verified == true` enforced).
-4. Admin writing oversized base64 `data:image/png;base64,...` into `watermarkUrl` -> DENIED (`watermarkUrl.size() <= 512` and must start with `/` or `http://` or `https://`).
-5. Admin injecting unexpected field `isSuperUser: true` into `/siteConfig/main` -> DENIED (`keys().hasOnly(...)`).
-6. Cross-user read/list of `/userFavorites/{otherUid}/channels` -> DENIED.
-7. Cross-user write/delete of `/userFavorites/{otherUid}/channels/{ch}` -> DENIED.
-8. Client write to `/admins/{selfUid}` attempting self-promotion -> DENIED.
-9. Invalid `watermarkDisplayMode` or negative `watermarkVisibleSec` -> DENIED.
-10. Invalid `watermarkX = 200` or `watermarkOpacity = 9` -> DENIED.
-11. Listing `/siteConfig` collection -> DENIED (`allow list: if false`).
-12. Accessing unknown collection `/secrets/foo` -> DENIED by global catch-all.
+## Dirty Dozen Attack Checks
+1. Unauthenticated write to `/config/public` -> DENIED.
+2. Non-admin authenticated user writing `/config/public` or `/channelOverrides/*` -> DENIED.
+3. Unverified email matching admin email writing `/config/admin` -> DENIED.
+4. Admin writing `xApiKey` into `/config/public` -> DENIED.
+5. User A reading or writing `/users/{userB}/favorites/*` -> DENIED.
+6. User A creating favorite with spoofed `userId: userB` -> DENIED.
+7. Client writing to `/admins/{uid}` -> DENIED.
+8. Oversized `siteName` (> 60 chars) or `servers` (> 16 items) -> DENIED.
+9. Extra unknown field injected into `/channelOverrides/*` -> DENIED.
+10. Anonymous `list` on `/config` -> DENIED.
+11. Anonymous `get` on `/config/admin` -> DENIED.
+12. Invalid `channelId` containing forbidden path characters -> DENIED.

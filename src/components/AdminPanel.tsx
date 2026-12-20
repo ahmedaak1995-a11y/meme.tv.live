@@ -5,7 +5,9 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Cloud,
   Copy,
+  Database,
   Eraser,
   Eye,
   EyeOff,
@@ -70,6 +72,24 @@ import {
   processImageRemoveBackground,
   type RgbColor,
 } from '../utils/bgRemover';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  ADMIN_EMAIL,
+  FIREBASE_PROJECT_ID,
+  FIRESTORE_DATABASE_ID,
+  auth,
+} from '../firebase';
+import {
+  deleteChannelOverrideFromCloud,
+  deleteCustomChannelFromCloud,
+  isAuthorizedAdminUser,
+  loadPublicConfigFromCloud,
+  signInAdminWithGoogle,
+  signOutCloud,
+  syncAllAdminDataToCloud,
+  syncExtraServersForChannelToCloud,
+  syncSingleChannelOverrideToCloud,
+} from '../services/firestoreSync';
 import { evaluateOverlayCues, evaluateWatermarkSchedule } from '../utils/watermarkSchedule';
 
 interface AdminPanelProps {
@@ -355,6 +375,16 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
   const [apiTestResult, setApiTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [regeneratingKey, setRegeneratingKey] = useState(false);
 
+  // Firebase Firestore Cloud Database auto-sync state
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [cloudLastSyncAt, setCloudLastSyncAt] = useState<string | null>(null);
+  const [cloudStats, setCloudStats] = useState<{
+    overrides: number;
+    customChannels: number;
+    extraServerGroups: number;
+  } | null>(null);
+
   // Best-player optimizer script state
   const [optimizingPlayers, setOptimizingPlayers] = useState(false);
   const [optimizeSummary, setOptimizeSummary] = useState<{
@@ -564,6 +594,124 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
     }, 10000);
     return () => window.clearInterval(t);
   }, [token, refreshBeinStatus, loadApiKeyInfo]);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setCloudUser(user);
+    });
+    return () => unsub();
+  }, []);
+
+  const cloudIsVerifiedAdmin = isAuthorizedAdminUser(cloudUser);
+
+  const handleCloudSignIn = async () => {
+    setCloudBusy(true);
+    try {
+      const user = await signInAdminWithGoogle();
+      setCloudUser(user);
+      if (isAuthorizedAdminUser(user)) {
+        showToast('ok', `تم ربط قاعدة البيانات السحابية بحساب المسؤول (${user.email})`);
+        if (config) {
+          const res = await syncAllAdminDataToCloud(config, beinSummary);
+          setCloudLastSyncAt(res.updatedAt);
+          setCloudStats({
+            overrides: res.overridesCount,
+            customChannels: res.customChannelsCount,
+            extraServerGroups: res.extraServerGroupsCount,
+          });
+        }
+      } else {
+        showToast('err', `هذا الحساب (${user.email || 'غير معروف'}) ليس حساب المسؤول المعتمد (${ADMIN_EMAIL})`);
+      }
+    } catch {
+      showToast('err', 'تعذر تسجيل الدخول عبر Google — تأكد من السماح بالنوافذ المنبثقة');
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleCloudSignOut = async () => {
+    setCloudBusy(true);
+    try {
+      await signOutCloud();
+      setCloudUser(null);
+      showToast('ok', 'تم فصل جلسة Google السحابية');
+    } catch {
+      showToast('err', 'تعذر تسجيل الخروج من السحابة');
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleCloudPushAll = async () => {
+    if (!config) return;
+    setCloudBusy(true);
+    try {
+      const res = await syncAllAdminDataToCloud(config, beinSummary);
+      setCloudLastSyncAt(res.updatedAt);
+      setCloudStats({
+        overrides: res.overridesCount,
+        customChannels: res.customChannelsCount,
+        extraServerGroups: res.extraServerGroupsCount,
+      });
+      showToast(
+        'ok',
+        `تمت مزامنة كافة الإعدادات (${res.overridesCount} تعديل · ${res.customChannelsCount} قناة مخصصة) مع Firestore`
+      );
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'تعذر الرفع إلى قاعدة البيانات السحابية');
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleCloudPullAll = async () => {
+    if (!token) return;
+    setCloudBusy(true);
+    try {
+      const snap = await loadPublicConfigFromCloud();
+      if (!snap || !snap.configPatch) {
+        showToast('err', 'لا توجد بيانات محفوظة في السحابة بعد — اضغط «رفع ومزامنة الكل» أولاً');
+        return;
+      }
+      const res = await fetch('/api/admin/config', {
+        method: 'PUT',
+        headers: authHeaders(token),
+        body: JSON.stringify(snap.configPatch),
+      });
+      const data = (await res.json()) as { config?: AdminSiteConfig; error?: string };
+      if (!res.ok || !data.config) {
+        showToast('err', data.error || 'تعذر تطبيق الإعدادات المستوردة');
+        return;
+      }
+      const merged: AdminSiteConfig = {
+        ...data.config,
+        channelOverrides: {
+          ...(data.config.channelOverrides || {}),
+          ...snap.channelOverrides,
+        },
+        customChannels:
+          snap.customChannels.length > 0 ? snap.customChannels : data.config.customChannels,
+        extraServers: {
+          ...(data.config.extraServers || {}),
+          ...snap.extraServers,
+        },
+      };
+      setConfig(merged);
+      onConfigUpdated(merged);
+      setCloudLastSyncAt(snap.updatedAt || new Date().toISOString());
+      setCloudStats({
+        overrides: Object.keys(snap.channelOverrides).length,
+        customChannels: snap.customChannels.length,
+        extraServerGroups: Object.keys(snap.extraServers).length,
+      });
+      showToast('ok', 'تم استيراد أحدث الإعدادات من Firestore وتطبيقها فوراً');
+    } catch {
+      showToast('err', 'تعذر استيراد البيانات من Firestore');
+    } finally {
+      setCloudBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (token && tab === 'curation' && browseTopicId) {
@@ -851,6 +999,18 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       }
       setConfig(data.config);
       onConfigUpdated(data.config);
+      if (isAuthorizedAdminUser(auth.currentUser)) {
+        void syncAllAdminDataToCloud(data.config, beinSummary)
+          .then((res) => {
+            setCloudLastSyncAt(res.updatedAt);
+            setCloudStats({
+              overrides: res.overridesCount,
+              customChannels: res.customChannelsCount,
+              extraServerGroups: res.extraServerGroupsCount,
+            });
+          })
+          .catch(() => {});
+      }
       showToast('ok', 'تم حفظ الإعدادات وتطبيقها فوراً على المنصة');
     } catch {
       showToast('err', 'حدث خطأ أثناء الحفظ');
@@ -909,6 +1069,11 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       if (data.config) {
         setConfig(data.config);
         onConfigUpdated(data.config);
+        if (isAuthorizedAdminUser(auth.currentUser)) {
+          void syncAllAdminDataToCloud(data.config, data.summary)
+            .then((res) => setCloudLastSyncAt(res.updatedAt))
+            .catch(() => {});
+        }
       }
       showToast(
         'ok',
@@ -1165,6 +1330,9 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       }
       setConfig(data.config);
       onConfigUpdated(data.config);
+      if (isAuthorizedAdminUser(auth.currentUser)) {
+        void syncSingleChannelOverrideToCloud(data.override);
+      }
       setBrowseChannels((prev) =>
         prev.map((ch) =>
           ch.id === editingChannel.id
@@ -1202,6 +1370,9 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       if (res.ok && data.config) {
         setConfig(data.config);
         onConfigUpdated(data.config);
+        if (isAuthorizedAdminUser(auth.currentUser)) {
+          void deleteChannelOverrideFromCloud(channelId);
+        }
         showToast('ok', 'تمت إعادة القناة إلى إعداداتها الافتراضية');
         setEditingChannel(null);
       } else {
@@ -1320,6 +1491,11 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       }
       setConfig(data.config);
       onConfigUpdated(data.config);
+      if (isAuthorizedAdminUser(auth.currentUser)) {
+        void syncAllAdminDataToCloud(data.config, beinSummary)
+          .then((res) => setCloudLastSyncAt(res.updatedAt))
+          .catch(() => {});
+      }
       showToast('ok', 'تمت إضافة القناة المخصصة بنجاح');
       setChName('');
       setChLogoUrl('');
@@ -1342,6 +1518,9 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       if (res.ok && data.config) {
         setConfig(data.config);
         onConfigUpdated(data.config);
+        if (isAuthorizedAdminUser(auth.currentUser)) {
+          void deleteCustomChannelFromCloud(id);
+        }
         showToast('ok', 'تم حذف القناة المخصصة');
       }
     } catch {
@@ -1376,6 +1555,12 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       }
       setConfig(data.config);
       onConfigUpdated(data.config);
+      if (isAuthorizedAdminUser(auth.currentUser)) {
+        void syncExtraServersForChannelToCloud(
+          targetChannelId,
+          data.config.extraServers[targetChannelId] || []
+        );
+      }
       setExtraUrl('');
       showToast('ok', 'تمت إضافة السيرفر الاحتياطي بنجاح');
     } catch {
@@ -1399,6 +1584,12 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       if (res.ok && data.config) {
         setConfig(data.config);
         onConfigUpdated(data.config);
+        if (isAuthorizedAdminUser(auth.currentUser)) {
+          void syncExtraServersForChannelToCloud(
+            channelId,
+            data.config.extraServers[channelId] || []
+          );
+        }
         showToast('ok', 'تم حذف السيرفر الاحتياطي');
       }
     } catch {
@@ -1920,6 +2111,83 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                   {crawler?.verifiedServersCount ?? 0}
                 </div>
               </div>
+            </div>
+
+            {/* Firebase Firestore Cloud Database Auto-Sync Card */}
+            <div className="rounded-xl border border-emerald-500/25 bg-[#12151C] p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2">
+                    <Database className="h-4 w-4 text-emerald-400 shrink-0" />
+                    <h3 className="text-sm font-bold text-white">
+                      قاعدة البيانات السحابية التلقائية (Firebase Firestore)
+                    </h3>
+                  </div>
+                  <p className="text-xs text-slate-400">
+                    {cloudIsVerifiedAdmin
+                      ? `متصلة ومفعلة تلقائياً بحساب المسؤول (${cloudUser?.email}) — يتم رفع كل حفظ أو تعديل للقنوات والإعدادات فورياً.`
+                      : 'مربوطة لقراءة الإعدادات العامة تلقائياً؛ سجّل الدخول بحساب Google المسؤول لتفعيل الحفظ والمزامنة السحابية التلقائية.'}
+                  </p>
+                  <div dir="ltr" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono-num text-slate-400">
+                    <span>Project: <strong className="text-slate-200">{FIREBASE_PROJECT_ID}</strong></span>
+                    <span>DB: <strong className="text-slate-200">{FIRESTORE_DATABASE_ID}</strong></span>
+                    {cloudLastSyncAt && (
+                      <span>Last Sync: <strong className="text-emerald-300">{new Date(cloudLastSyncAt).toLocaleTimeString('ar-EG')}</strong></span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {cloudIsVerifiedAdmin ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={cloudBusy}
+                        onClick={() => void handleCloudPushAll()}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
+                      >
+                        <Cloud className="h-3.5 w-3.5" />
+                        <span>{cloudBusy ? 'جارٍ المزامنة...' : 'رفع ومزامنة الكل'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={cloudBusy}
+                        onClick={() => void handleCloudPullAll()}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/6 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-white/12 disabled:opacity-60"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${cloudBusy ? 'animate-spin' : ''}`} />
+                        <span>استيراد من السحابة</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={cloudBusy}
+                        onClick={() => void handleCloudSignOut()}
+                        className="rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 text-xs text-slate-300 hover:text-white disabled:opacity-60"
+                      >
+                        فصل الحساب
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={cloudBusy}
+                      onClick={() => void handleCloudSignIn()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
+                    >
+                      <Cloud className="h-3.5 w-3.5" />
+                      <span>{cloudBusy ? 'جارٍ الاتصال...' : 'ربط Google المسؤول'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {cloudStats && (
+                <div className="flex flex-wrap items-center gap-3 border-t border-white/[0.08] pt-2.5 text-[11px] text-slate-300 font-mono-num">
+                  <span>تعديلات القنوات: <strong className="text-emerald-300">{cloudStats.overrides}</strong></span>
+                  <span>قنوات مخصصة: <strong className="text-emerald-300">{cloudStats.customChannels}</strong></span>
+                  <span>مجموعات سيرفرات إضافية: <strong className="text-emerald-300">{cloudStats.extraServerGroups}</strong></span>
+                </div>
+              )}
             </div>
 
             {/* Always-On Automation Engine Status Card */}

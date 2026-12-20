@@ -23,6 +23,13 @@ import type {
   StreamSource,
 } from './types/broadcast';
 import type { ChannelOverrideEntry, PublicSiteConfig } from './types/config';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import { auth } from './firebase';
+import {
+  loadPublicConfigFromCloud,
+  loadUserFavoritesFromCloud,
+  saveUserFavoriteToCloud,
+} from './services/firestoreSync';
 import { getAccentPalette, getSiteTemplate } from './utils/accentTheme';
 import { selectFastestServerAndEngine } from './utils/autoServerSelector';
 import { installTvRemoteController } from './utils/tvRemote';
@@ -100,6 +107,7 @@ export default function App() {
   );
   const [syncingAll, setSyncingAll] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
 
   const prefetchedMapRef = useRef<Map<string, number>>(new Map());
   const activeChannelRef = useRef<BroadcastChannel | null>(null);
@@ -134,12 +142,46 @@ export default function App() {
 
   const fetchPublicConfig = useCallback(async () => {
     try {
-      const res = await fetch('/api/config', { cache: 'no-store' });
-      if (res.ok) {
-        const data = (await res.json()) as { config?: PublicSiteConfig };
+      const [apiRes, cloudSnapshot] = await Promise.all([
+        fetch('/api/config', { cache: 'no-store' }).catch(() => null),
+        loadPublicConfigFromCloud().catch(() => null),
+      ]);
+      let nextConfig: PublicSiteConfig | undefined;
+      if (apiRes && apiRes.ok) {
+        const data = (await apiRes.json()) as { config?: PublicSiteConfig };
         if (data.config) {
-          setSiteConfig(data.config);
+          nextConfig = data.config;
         }
+      }
+      if (cloudSnapshot) {
+        if (nextConfig) {
+          nextConfig = {
+            ...nextConfig,
+            ...(cloudSnapshot.configPatch || {}),
+            channelOverrides: {
+              ...(nextConfig.channelOverrides || {}),
+              ...cloudSnapshot.channelOverrides,
+            },
+            customChannels:
+              cloudSnapshot.customChannels.length > 0
+                ? cloudSnapshot.customChannels
+                : nextConfig.customChannels,
+            extraServers: {
+              ...(nextConfig.extraServers || {}),
+              ...cloudSnapshot.extraServers,
+            },
+          };
+        } else if (cloudSnapshot.configPatch) {
+          nextConfig = {
+            ...(cloudSnapshot.configPatch as PublicSiteConfig),
+            channelOverrides: cloudSnapshot.channelOverrides,
+            customChannels: cloudSnapshot.customChannels,
+            extraServers: cloudSnapshot.extraServers,
+          };
+        }
+      }
+      if (nextConfig) {
+        setSiteConfig(nextConfig);
       }
     } catch {
       // Keep defaults on transient error
@@ -151,6 +193,27 @@ export default function App() {
   useEffect(() => {
     void fetchPublicConfig();
   }, [fetchPublicConfig]);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setCloudUser(user);
+      if (user) {
+        void loadUserFavoritesFromCloud(user.uid).then((cloudFavs) => {
+          if (cloudFavs.length > 0) {
+            setFavorites((prev) => {
+              const merged = new Map<string, BroadcastChannel>();
+              for (const ch of cloudFavs) merged.set(ch.id, ch);
+              for (const ch of prev) {
+                if (!merged.has(ch.id)) merged.set(ch.id, ch);
+              }
+              return Array.from(merged.values());
+            });
+          }
+        });
+      }
+    });
+    return () => unsubscribe();
+  }, []);
 
   useEffect(() => {
     document.title = `${siteName} - ${siteBrandTag} | البث المباشر`;
@@ -546,7 +609,12 @@ export default function App() {
 
   const handleToggleFavorite = (channelId: string) => {
     setFavorites((prev) => {
-      if (prev.some((c) => c.id === channelId)) {
+      const exists = prev.some((c) => c.id === channelId);
+      if (exists) {
+        const target = prev.find((c) => c.id === channelId);
+        if (cloudUser && target) {
+          void saveUserFavoriteToCloud(cloudUser.uid, target, false);
+        }
         return prev.filter((c) => c.id !== channelId);
       }
       const found =
@@ -555,6 +623,9 @@ export default function App() {
         searchResults?.find((c) => c.id === channelId) ||
         (activeChannel?.id === channelId ? activeChannel : undefined);
       if (!found) return prev;
+      if (cloudUser) {
+        void saveUserFavoriteToCloud(cloudUser.uid, found, true);
+      }
       return [found, ...prev];
     });
   };

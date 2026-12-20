@@ -1,0 +1,175 @@
+{
+  "entities": {
+    "PublicSiteConfigDoc": {
+      "title": "PublicSiteConfigDoc",
+      "description": "Publicly readable MEMI TV site settings, branding, player controls, and curation lists. Must never contain secrets (no xApiKey, passwords, or tokens).",
+      "type": "object",
+      "properties": {
+        "siteName": { "type": "string", "maxLength": 60 },
+        "siteBrandTag": { "type": "string", "maxLength": 40 },
+        "siteSubtitle": { "type": "string", "maxLength": 260 },
+        "copyrightText": { "type": "string", "maxLength": 180 },
+        "logoUrl": { "type": "string", "maxLength": 1024 },
+        "heroTitle": { "type": "string", "maxLength": 120 },
+        "heroSubtitle": { "type": "string", "maxLength": 300 },
+        "siteTemplate": { "type": "string", "maxLength": 40 },
+        "accentPreset": { "type": "string", "maxLength": 30 },
+        "motionEnabled": { "type": "boolean" },
+        "defaultEngine": { "type": "string", "maxLength": 30 },
+        "smartAbrEnabled": { "type": "boolean" },
+        "maxQualityCap": { "type": "string", "maxLength": 20 },
+        "autoFailoverEnabled": { "type": "boolean" },
+        "lockPlayingStream": { "type": "boolean" },
+        "watchdogEnabled": { "type": "boolean" },
+        "fastScanEnabled": { "type": "boolean" },
+        "prefetchOnHoverEnabled": { "type": "boolean" },
+        "autoPlayOnSelect": { "type": "boolean" },
+        "defaultMuted": { "type": "boolean" },
+        "fgCode": { "type": "string", "maxLength": 40 },
+        "syncIntervalSeconds": { "type": "number" },
+        "defaultTopicId": { "type": "string", "maxLength": 80 },
+        "pinnedTopicIds": { "type": "array", "maxItems": 60 },
+        "hiddenTopicIds": { "type": "array", "maxItems": 250 },
+        "hiddenChannelIds": { "type": "array", "maxItems": 500 },
+        "featuredChannelIds": { "type": "array", "maxItems": 60 },
+        "watermarkEnabled": { "type": "boolean" },
+        "watermarkUrl": { "type": "string", "maxLength": 1024 },
+        "watermarkPosition": { "type": "string", "maxLength": 30 },
+        "watermarkOpacity": { "type": "number" },
+        "overlayTextEnabled": { "type": "boolean" },
+        "overlayText": { "type": "string", "maxLength": 320 },
+        "schemaVersion": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["siteName", "siteBrandTag", "fgCode", "schemaVersion", "updatedAt"]
+    },
+    "AdminMetaDoc": {
+      "title": "AdminMetaDoc",
+      "description": "Admin-only synchronization metadata. Does not store raw API keys or passwords.",
+      "type": "object",
+      "properties": {
+        "adminEmail": { "type": "string", "maxLength": 160 },
+        "xApiKeyHint": { "type": "string", "maxLength": 32 },
+        "syncStatus": { "type": "string", "maxLength": 40 },
+        "totalOverrides": { "type": "number" },
+        "totalCustomChannels": { "type": "number" },
+        "totalExtraServerGroups": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["adminEmail", "syncStatus", "updatedAt"]
+    },
+    "ChannelOverrideDoc": {
+      "title": "ChannelOverrideDoc",
+      "description": "Admin-configured override for a broadcast channel (rename, custom logo, best engine).",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string", "maxLength": 120 },
+        "name": { "type": "string", "maxLength": 120 },
+        "logoUrl": { "type": "string", "maxLength": 1024 },
+        "preferredEngine": { "type": "string", "maxLength": 30 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelId", "updatedAt"]
+    },
+    "CustomChannelDoc": {
+      "title": "CustomChannelDoc",
+      "description": "Admin-created custom live TV or radio channel with bounded backup servers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 120 },
+        "name": { "type": "string", "maxLength": 120 },
+        "topicId": { "type": "string", "maxLength": 80 },
+        "type": { "type": "string", "enum": ["tv", "radio"] },
+        "logoUrl": { "type": "string", "maxLength": 1024 },
+        "featured": { "type": "boolean" },
+        "servers": { "type": "array", "maxItems": 16 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "topicId", "type", "servers", "updatedAt"]
+    },
+    "ExtraServersDoc": {
+      "title": "ExtraServersDoc",
+      "description": "Admin-attached backup server entries for an existing channel ID.",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string", "maxLength": 120 },
+        "servers": { "type": "array", "maxItems": 24 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelId", "servers", "updatedAt"]
+    },
+    "BeinStatusDoc": {
+      "title": "BeinStatusDoc",
+      "description": "Automated beIN Sports repair & fastest-server benchmark snapshot.",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string", "maxLength": 120 },
+        "name": { "type": "string", "maxLength": 120 },
+        "totalServers": { "type": "number" },
+        "healthyServers": { "type": "number" },
+        "repairedCount": { "type": "number" },
+        "fastestLatencyMs": { "type": "number" },
+        "recommendedEngine": { "type": "string", "maxLength": 30 },
+        "status": { "type": "string", "enum": ["ready", "fallback", "empty"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelId", "name", "recommendedEngine", "status", "updatedAt"]
+    },
+    "UserFavoriteDoc": {
+      "title": "UserFavoriteDoc",
+      "description": "Per-user cloud-synced favorite channel entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "channelId": { "type": "string", "maxLength": 120 },
+        "name": { "type": "string", "maxLength": 120 },
+        "topicId": { "type": "string", "maxLength": 80 },
+        "type": { "type": "string", "enum": ["tv", "radio"] },
+        "logoUrl": { "type": "string", "maxLength": 1024 },
+        "addedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "channelId", "name", "topicId", "type", "addedAt"]
+    }
+  },
+  "auth": {
+    "providers": ["google.com"]
+  },
+  "firestore": {
+    "/config/public": {
+      "schema": { "$ref": "#/entities/PublicSiteConfigDoc" },
+      "description": "Public MEMI TV configuration hydrated on boot (read-only for visitors, writable by verified admin)."
+    },
+    "/config/admin": {
+      "schema": { "$ref": "#/entities/AdminMetaDoc" },
+      "description": "Admin-only sync metadata document."
+    },
+    "/channelOverrides/{channelId}": {
+      "schema": { "$ref": "#/entities/ChannelOverrideDoc" },
+      "description": "Channel title, logo, and preferred engine overrides."
+    },
+    "/customChannels/{channelId}": {
+      "schema": { "$ref": "#/entities/CustomChannelDoc" },
+      "description": "Custom TV and radio channels managed by admin."
+    },
+    "/extraServers/{channelId}": {
+      "schema": { "$ref": "#/entities/ExtraServersDoc" },
+      "description": "Backup server lists attached to existing channels."
+    },
+    "/beinStatus/{channelId}": {
+      "schema": { "$ref": "#/entities/BeinStatusDoc" },
+      "description": "Latest beIN Sports repair and fastest-server metrics."
+    },
+    "/users/{userId}/favorites/{channelId}": {
+      "schema": { "$ref": "#/entities/UserFavoriteDoc" },
+      "description": "Private favorite channels synced per authenticated Google account."
+    },
+    "/admins/{uid}": {
+      "schema": { "type": "object" },
+      "description": "Optional admin UID lookup docs (read-only to admins, never writable by clients)."
+    },
+    "/test/connection": {
+      "schema": { "type": "object" },
+      "description": "Connectivity probe document used on app startup."
+    }
+  }
+}

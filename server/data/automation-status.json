@@ -1,0 +1,40 @@
+{
+  "active": true,
+  "intervalsSec": {
+    "bestPlayer": 15,
+    "fastServers": 18,
+    "fastPlayGuarantee": 20,
+    "cacheCleanup": 60,
+    "beinAccelerator": 15
+  },
+  "bestPlayer": {
+    "running": false,
+    "cycles": 48,
+    "lastRunAt": "2026-12-20T11:30:46.845Z",
+    "totalEvaluated": 36,
+    "updatedCount": 0
+  },
+  "fastServers": {
+    "running": false,
+    "cycles": 33,
+    "lastRunAt": "2026-12-20T11:30:45.338Z",
+    "channelsRefreshed": 12,
+    "healthyServers": 2,
+    "avgLatencyMs": 221
+  },
+  "fastPlayGuarantee": {
+    "running": false,
+    "cycles": 36,
+    "lastRunAt": "2026-12-20T11:30:54.433Z",
+    "totalChannels": 36,
+    "guaranteedCount": 10,
+    "avgFirstLatencyMs": 12
+  },
+  "cacheCleanup": {
+    "cycles": 10,
+    "lastRunAt": "2026-12-20T11:30:31.819Z",
+    "lastPrunedEntries": 9,
+    "totalPrunedEntries": 133
+  },
+  "lastError": null
+}
