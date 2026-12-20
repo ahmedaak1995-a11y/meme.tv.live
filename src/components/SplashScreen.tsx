@@ -64,17 +64,13 @@ export function SplashScreen({ ready, onEnter, siteConfig }: SplashScreenProps) 
       {/* Measured contrast scrim */}
       <div
         aria-hidden="true"
-        className="absolute inset-0 bg-gradient-to-t from-[#06070D] via-[#06070D]/75 to-[#06070D]/65"
-      />
-      <div
-        aria-hidden="true"
-        className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(124,58,237,0.22)_0%,rgba(6,7,13,0.9)_72%)]"
+        className="absolute inset-0 bg-gradient-to-t from-[#0B0D12] via-[#0B0D12]/80 to-[#0B0D12]/70"
       />
 
       {/* Centered Brand Lockup & Entry CTA */}
       <div className="relative z-10 mx-auto flex w-full max-w-xl flex-col items-center px-6 text-center">
-        <div className="mb-6 rounded-3xl p-1.5 bg-gradient-to-b from-white/30 via-white/10 to-amber-400/35 shadow-2xl shadow-black/70">
-          <div className="h-28 w-28 sm:h-36 sm:w-36 overflow-hidden rounded-[20px] bg-[#0B0B14]">
+        <div className="mb-6 rounded-2xl p-1 bg-white/[0.08] border border-white/[0.12]">
+          <div className="h-28 w-28 sm:h-36 sm:w-36 overflow-hidden rounded-xl bg-[#0B0D12]">
             {!iconError ? (
               <img
                 src={iconSrc}

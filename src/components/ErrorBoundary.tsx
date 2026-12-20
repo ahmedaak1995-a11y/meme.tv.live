@@ -28,19 +28,19 @@ export class ErrorBoundary extends Component<Props, State> {
       return (
         <div
           dir="rtl"
-          className="min-h-screen bg-[#080910] text-slate-100 flex items-center justify-center p-6"
+          className="min-h-screen bg-[#0B0D12] text-slate-100 flex items-center justify-center p-6"
         >
-          <div className="max-w-md w-full rounded-3xl border border-white/12 bg-[#101220] p-7 text-center space-y-4 shadow-2xl">
-            <h1 className="font-display text-xl font-extrabold text-white">
+          <div className="max-w-md w-full rounded-2xl border border-white/[0.1] bg-[#12151C] p-7 text-center space-y-4">
+            <h1 className="font-display text-xl font-bold text-white">
               حدث خطأ غير متوقع
             </h1>
             <p className="text-xs text-slate-300 leading-relaxed">{this.state.message}</p>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="inline-flex min-h-[42px] items-center justify-center rounded-xl bg-violet-600 px-6 text-xs font-extrabold text-white hover:bg-violet-500 transition-colors"
+              className="inline-flex min-h-[42px] items-center justify-center rounded-xl bg-blue-600 px-6 text-xs font-bold text-white hover:bg-blue-500 transition-colors"
             >
-              إعادة تحميل المنصة
+              إعادة تحميل التطبيق
             </button>
           </div>
         </div>

@@ -61,6 +61,7 @@ class ApiClient(
         return BootstrapData(
             siteName = app.optString("siteName", "ميمي - MEMI TV"),
             fgCode = app.optString("fgCode", "232425"),
+            logoUrl = app.optString("logoUrl", ""),
             tvTopics = parseTopics(json.optJSONArray("tvTopics"), "tv"),
             radioTopics = parseTopics(json.optJSONArray("radioTopics"), "radio"),
             beinChannels = parseChannels(json.optJSONArray("beinChannels"), "bein_sport", "tv"),
@@ -87,6 +88,12 @@ class ApiClient(
         return parseChannels(json.optJSONArray("channels"), topicId, type)
     }
 
+    suspend fun searchChannels(query: String): List<ChannelItem> {
+        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+        val json = getJson("/api/v1/android/search?q=$encoded")
+        return parseChannels(json.optJSONArray("channels"), "search", "tv")
+    }
+
     suspend fun fetchChannelStreams(
         channelId: String,
         type: String = "tv",
@@ -98,16 +105,20 @@ class ApiClient(
         val json = getJson("/api/v1/android/channel/$encodedId/streams?type=$encodedType$refreshFlag")
         val sources = parseSources(json.optJSONArray("sources"))
         val recommended = json.optString("recommendedEngine", "auto")
-        // Sort fastest healthy servers first, promoting independent hosts ahead of duplicate-host backups
+        val officialPlayerUrl = json.optString("officialPlayerUrl")
+            .takeIf { it.isNotBlank() && it != "null" }
+
+        // Sort fastest healthy servers first, promoting independent hosts and direct adaptive streams
         val sorted = sources.sortedWith(
             compareByDescending<StreamSourceItem> { it.healthy }
                 .thenByDescending { it.isIndependentHost }
-                .thenBy { if (it.latencyMs > 0) it.latencyMs else Int.MAX_VALUE }
                 .thenBy { formatPriority(it.format) }
+                .thenBy { if (it.latencyMs > 0) it.latencyMs else Int.MAX_VALUE }
         )
         return ChannelStreamsBundle(
             channelId = channelId,
             recommendedEngine = recommended,
+            officialPlayerUrl = officialPlayerUrl,
             sources = sorted
         )
     }
@@ -169,7 +180,18 @@ class ApiClient(
             val url = obj.optString("url")
             if (url.isBlank()) continue
             val id = obj.optString("id", "srv_$i")
-            val headers = obj.optJSONObject("headers")
+            val headersObj = obj.optJSONObject("headers")
+            val headerMap = LinkedHashMap<String, String>()
+            if (headersObj != null) {
+                val keys = headersObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val valStr = headersObj.optString(key)
+                    if (key.isNotBlank() && valStr.isNotBlank() && valStr != "null") {
+                        headerMap[key] = valStr
+                    }
+                }
+            }
             val drm = obj.optJSONObject("drm")
             val enginesArr = obj.optJSONArray("compatibleEngines")
             val enginesList = ArrayList<String>()
@@ -189,11 +211,12 @@ class ApiClient(
                     latencyMs = obj.optInt("latencyMs", 0),
                     healthy = obj.optBoolean("healthy", obj.optBoolean("probeHealthy", true)),
                     referer = obj.optString("referer").takeIf { it.isNotBlank() && it != "null" }
-                        ?: headers?.optString("Referer")?.takeIf { it.isNotBlank() },
+                        ?: headersObj?.optString("Referer")?.takeIf { it.isNotBlank() },
                     userAgent = obj.optString("userAgent").takeIf { it.isNotBlank() && it != "null" }
-                        ?: headers?.optString("User-Agent")?.takeIf { it.isNotBlank() },
-                    kidHex = drm?.optString("kidHex")?.takeIf { it.isNotBlank() },
-                    keyHex = drm?.optString("keyHex")?.takeIf { it.isNotBlank() },
+                        ?: headersObj?.optString("User-Agent")?.takeIf { it.isNotBlank() },
+                    headers = headerMap,
+                    kidHex = drm?.optString("kidHex")?.takeIf { it.isNotBlank() && it != "null" },
+                    keyHex = drm?.optString("keyHex")?.takeIf { it.isNotBlank() && it != "null" },
                     originHost = obj.optString("originHost", ""),
                     isIndependentHost = obj.optBoolean("isIndependentHost", true),
                     compatibleEngines = enginesList,

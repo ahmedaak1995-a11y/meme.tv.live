@@ -3,13 +3,14 @@ import path from 'node:path';
 import type { BroadcastChannel, PlayerEngineId, StreamSource } from '../src/types/broadcast.ts';
 import type { BeinRepairChannelReport, BeinRepairSummary } from '../src/types/config.ts';
 import { adminStore } from './adminStore.ts';
-import { dramaLiveService } from './dramaliveService.ts';
+import { buildOfficialPlayerUrl, dramaLiveService } from './dramaliveService.ts';
 import { fastStreamScanner } from './fastStreamScanner.ts';
 import { chooseBestEngineForSources } from './playerOptimizer.ts';
+import { upstreamConnectionManager } from './upstreamConnectionManager.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'server', 'data');
 const REPAIR_STATUS_FILE = path.resolve(DATA_DIR, 'bein-repair-status.json');
-const BEIN_TOPIC_IDS = ['bein_sport', 'bein_entir'];
+const BEIN_TOPIC_IDS = ['bein_sport', 'bein_entir', 'arabic_sport'];
 const REPAIR_INTERVAL_MS = 15_000;
 
 function ensureDataDir(): void {
@@ -30,12 +31,44 @@ export function isLikelyHtmlEmbedUrl(url: string): boolean {
   );
 }
 
+export function isBeinSportsChannelName(name: string, channelId = ''): boolean {
+  const n = `${name} ${channelId}`.toLowerCase();
+  return (
+    n.includes('bein') ||
+    n.includes('بي ان') ||
+    n.includes('بي إن') ||
+    n.includes('بين سبورت')
+  );
+}
+
+/**
+ * Preserves previously verified healthy backup servers if an upstream batch transiently
+ * drops slots for a beIN Sports channel, preventing playback gaps.
+ */
+export function mergePreservingHealthyServers(
+  freshSources: StreamSource[],
+  previousSources: StreamSource[] = []
+): StreamSource[] {
+  const merged = [...freshSources];
+  const seenUrls = new Set(freshSources.map((s) => (s.url || '').trim()));
+
+  for (const prev of previousSources) {
+    const cleanUrl = (prev?.url || '').trim();
+    if (!cleanUrl || seenUrls.has(cleanUrl)) continue;
+    if (prev.probeHealthy === true || prev.status === 'verified' || prev.status === 'embed') {
+      seenUrls.add(cleanUrl);
+      merged.push(prev);
+    }
+  }
+  return merged;
+}
+
 /**
  * Pure sanitizer & repair function for a beIN Sports channel's server list.
  * - Deduplicates identical stream URLs
  * - Corrects mislabeled HTML/embed URLs so hls.js never errors on them
  * - Ensures proxiedUrl matches source format & SSL/header rules
- * - Ranks healthy fastest servers strictly first
+ * - Promotes diverse independent origins & ranks healthy fastest servers strictly first
  */
 export function repairAndRankBeinSources(sources: StreamSource[]): {
   sources: StreamSource[];
@@ -103,6 +136,7 @@ export function repairAndRankBeinSources(sources: StreamSource[]): {
       if (typeof s.latencyMs === 'number' && s.latencyMs > 0) {
         val += Math.max(0, 300 - Math.round(s.latencyMs / 5));
       }
+      if (s.isIndependentHost) val += 45;
       if (s.isPrimary) val += 30;
       return val;
     };
@@ -197,17 +231,21 @@ class BeinSportsRepairEngine {
     this.summary.lastError = null;
 
     try {
-      await dramaLiveService.ensureSettings(false);
+      const endpoints = await dramaLiveService.ensureSettings(force);
       await dramaLiveService.ensureActivated(fgCode);
+      const secret = (endpoints as unknown as { webPlayerSecret?: string }).webPlayerSecret || 'REPLACE_WITH_YOUR_SECRET';
 
       const channelMap = new Map<string, BroadcastChannel>();
       for (const topicId of BEIN_TOPIC_IDS) {
         try {
           const list = await dramaLiveService.getChannelsByTopic(topicId, 'tv', fgCode, 'ar', force);
           for (const ch of list) {
-            if (ch?.id && !channelMap.has(ch.id)) {
-              channelMap.set(ch.id, ch);
+            if (!ch?.id || channelMap.has(ch.id)) continue;
+            // From arabic_sport, only pull channels belonging to beIN Sports mirrors
+            if (topicId === 'arabic_sport' && !isBeinSportsChannelName(ch.name, ch.id)) {
+              continue;
             }
+            channelMap.set(ch.id, ch);
           }
         } catch {
           // continue with other topic
@@ -221,8 +259,9 @@ class BeinSportsRepairEngine {
       let readyChannels = 0;
       let fallbackChannels = 0;
       const fastestLatencies: number[] = [];
+      const originsToPrewarm: string[] = [];
 
-      const batchSize = 5;
+      const batchSize = 6;
       for (let i = 0; i < channels.length; i += batchSize) {
         const batch = channels.slice(i, i + batchSize);
         await Promise.all(
@@ -230,22 +269,34 @@ class BeinSportsRepairEngine {
             try {
               const payload = await dramaLiveService.getChannelStreams(ch.id, ch.type, fgCode, 'ar', force);
               const extra = adminStore.getExtraServersForChannel(ch.id);
-              const rawMerged = [...extra, ...(payload.sources || [])];
+              const previousBest = this.repairedStreamsByChannel.get(ch.id) || [];
+              const rawMerged = mergePreservingHealthyServers(
+                [...extra, ...(payload.sources || [])],
+                previousBest
+              );
 
               // First sanitize/fix format & deduplicate before probing
               const preRepair = repairAndRankBeinSources(rawMerged);
-              // Fast latency probe across all candidates (< 900ms per server in parallel)
+              // Fast latency probe across all candidates (< 950ms per server in parallel)
               const probed =
                 preRepair.sources.length > 0
-                  ? await fastStreamScanner.probeAndCache(ch.id, preRepair.sources, 880)
+                  ? await fastStreamScanner.probeAndCache(ch.id, preRepair.sources, 950)
                   : [];
-              // Final rank with measured latency & health
+              // Final rank with measured latency & health + attach live main source web player URLs
               const finalRepair = repairAndRankBeinSources(probed);
               repairedServersTotal += preRepair.repairedCount + finalRepair.repairedCount;
 
-              const bestSources = finalRepair.sources;
+              const bestSources = finalRepair.sources.map((s) => {
+                if (s.format === 'iframe' || s.officialPlayerUrl) return s;
+                const signed = buildOfficialPlayerUrl(s, endpoints.webPlayerUrl, secret);
+                return signed ? { ...s, officialPlayerUrl: signed } : s;
+              });
+
               if (bestSources.length > 0) {
                 this.repairedStreamsByChannel.set(ch.id, bestSources);
+                for (const s of bestSources.slice(0, 2)) {
+                  if (s.url) originsToPrewarm.push(s.url);
+                }
               }
 
               const recommendedEngine = selectFastestCompatibleEngine(bestSources);
@@ -292,6 +343,10 @@ class BeinSportsRepairEngine {
             }
           })
         );
+      }
+
+      if (originsToPrewarm.length > 0) {
+        void upstreamConnectionManager.prewarmStreamOrigins(originsToPrewarm, 6);
       }
 
       if (Object.keys(engineAssignments).length > 0) {

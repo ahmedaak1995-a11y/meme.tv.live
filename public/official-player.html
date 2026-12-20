@@ -12,7 +12,7 @@
         height: 100%;
         margin: 0;
         padding: 0;
-        background: #07070c;
+        background: #090a0d;
         overflow: hidden;
         font-family: system-ui, -apple-system, sans-serif;
       }
@@ -32,10 +32,10 @@
         transition: opacity 0.25s ease !important;
       }
       .media-control[data-media-control] .media-control-background[data-background] {
-        background: linear-gradient(transparent, rgba(7, 7, 12, 0.88)) !important;
+        background: linear-gradient(transparent, rgba(9, 10, 13, 0.88)) !important;
       }
       .media-control[data-media-control] .media-control-layer[data-controls] .bar-container[data-seekbar] .bar-background[data-seekbar] .bar-fill-2[data-seekbar] {
-        background-color: #8b5cf6 !important;
+        background-color: #3b82f6 !important;
       }
     </style>
     <script src="https://cdn.jsdelivr.net/npm/clappr@0.3.13/dist/clappr.min.js"></script>
@@ -55,7 +55,7 @@
         }
       })();
     </script>
-    <script src="https://cdn.jsdelivr.net/npm/hls.js@1.7.2/dist/hls.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@1.7.5/dist/hls.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@clappr/hlsjs-playback@3.1.0/dist/hlsjs-playback.min.js"></script>
     <script src="https://cdn.jsdelivr.net/gh/clappr/dash-shaka-playback@2.3.6/dist/dash-shaka-playback.js"></script>
     <script src="https://cdn.jsdelivr.net/gh/clappr/clappr-level-selector-plugin@0.3.0/dist/level-selector.min.js"></script>
@@ -197,24 +197,26 @@
               hlsjsConfig: {
                 enableWorker: true,
                 lowLatencyMode: false,
+                startLevel: 0,
+                testBandwidth: true,
                 backBufferLength: 30,
                 maxBufferLength: 45,
                 maxMaxBufferLength: 90,
                 maxBufferHole: 0.8,
-                highBufferWatchdogPeriod: 3,
-                nudgeMaxRetry: 5,
-                abrEwmaDefaultEstimate: 18000000,
-                abrBandWidthFactor: 0.92,
-                abrBandWidthUpFactor: 0.82,
-                manifestLoadingTimeOut: 15000,
-                manifestLoadingMaxRetry: 5,
-                manifestLoadingRetryDelay: 800,
-                levelLoadingTimeOut: 15000,
-                levelLoadingMaxRetry: 5,
-                levelLoadingRetryDelay: 800,
-                fragLoadingTimeOut: 20000,
-                fragLoadingMaxRetry: 8,
-                fragLoadingRetryDelay: 800,
+                highBufferWatchdogPeriod: 2.5,
+                nudgeMaxRetry: 6,
+                abrEwmaDefaultEstimate: 2400000,
+                abrBandWidthFactor: 0.9,
+                abrBandWidthUpFactor: 0.85,
+                manifestLoadingTimeOut: 12000,
+                manifestLoadingMaxRetry: 6,
+                manifestLoadingRetryDelay: 550,
+                levelLoadingTimeOut: 12000,
+                levelLoadingMaxRetry: 6,
+                levelLoadingRetryDelay: 550,
+                fragLoadingTimeOut: 18000,
+                fragLoadingMaxRetry: 10,
+                fragLoadingRetryDelay: 550,
                 startFragPrefetch: true,
                 capLevelToPlayerSize: false,
               },
@@ -518,6 +520,18 @@
             }
           } catch (e) {}
         });
+
+        var lastActivityEmit = 0;
+        var emitActivity = function () {
+          var now = Date.now();
+          if (now - lastActivityEmit > 300) {
+            lastActivityEmit = now;
+            notify('player:activity');
+          }
+        };
+        window.addEventListener('pointermove', emitActivity, { passive: true });
+        window.addEventListener('pointerdown', emitActivity, { passive: true });
+        window.addEventListener('touchstart', emitActivity, { passive: true });
 
         mountPlayer(streamSrc);
       })();

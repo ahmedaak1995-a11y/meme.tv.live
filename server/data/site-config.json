@@ -96,207 +96,447 @@
       "live_tv_beinsportnews": {
         "channelId": "live_tv_beinsportnews",
         "preferredEngine": "embed",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsport3": {
         "channelId": "live_tv_beinsport3",
         "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsport2": {
         "channelId": "live_tv_beinsport2",
-        "preferredEngine": "embed",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsport5": {
         "channelId": "live_tv_beinsport5",
         "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsport6": {
         "channelId": "live_tv_beinsport6",
         "preferredEngine": "embed",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsport4": {
         "channelId": "live_tv_beinsport4",
         "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsport7": {
         "channelId": "live_tv_beinsport7",
-        "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "preferredEngine": "embed",
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsport9": {
         "channelId": "live_tv_beinsport9",
         "preferredEngine": "embed",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsport11": {
         "channelId": "live_tv_beinsport11",
         "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsport12": {
         "channelId": "live_tv_beinsport12",
         "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsport13": {
         "channelId": "live_tv_beinsport13",
         "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsport14": {
         "channelId": "live_tv_beinsport14",
         "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsportfr2": {
         "channelId": "live_tv_beinsportfr2",
         "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsportfr1": {
         "channelId": "live_tv_beinsportfr1",
         "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsport8": {
         "channelId": "live_tv_beinsport8",
-        "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "preferredEngine": "embed",
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsportfr3": {
         "channelId": "live_tv_beinsportfr3",
-        "preferredEngine": "embed",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsporttr3": {
         "channelId": "live_tv_beinsporttr3",
         "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsporttr2": {
         "channelId": "live_tv_beinsporttr2",
         "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsporttr1": {
         "channelId": "live_tv_beinsporttr1",
         "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsportxtra2": {
         "channelId": "live_tv_beinsportxtra2",
         "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsportxtra1": {
         "channelId": "live_tv_beinsportxtra1",
         "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsporttr4": {
         "channelId": "live_tv_beinsporttr4",
         "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsportopen": {
         "channelId": "live_tv_beinsportopen",
         "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_panel_3c6d41d177d13945027a50fd6be7a41a": {
         "channelId": "live_tv_panel_3c6d41d177d13945027a50fd6be7a41a",
-        "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "preferredEngine": "webplayer",
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_panel_9462cebc379e24e0387c6d1c8866c6a3": {
         "channelId": "live_tv_panel_9462cebc379e24e0387c6d1c8866c6a3",
-        "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "preferredEngine": "webplayer",
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_panel_e790533f5071ef5ee53001274a5ac303": {
         "channelId": "live_tv_panel_e790533f5071ef5ee53001274a5ac303",
-        "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "preferredEngine": "webplayer",
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_panel_8d95662e0a3b545136b3c6cdf3be1e83": {
         "channelId": "live_tv_panel_8d95662e0a3b545136b3c6cdf3be1e83",
-        "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "preferredEngine": "webplayer",
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_panel_080bc830f62d676511d028da2efbcd08": {
         "channelId": "live_tv_panel_080bc830f62d676511d028da2efbcd08",
         "preferredEngine": "webplayer",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_panel_7f900c733795575262ed6935733f5fc4": {
         "channelId": "live_tv_panel_7f900c733795575262ed6935733f5fc4",
-        "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "preferredEngine": "webplayer",
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_panel_8bee15884adb40d5c03865a109f31be1": {
         "channelId": "live_tv_panel_8bee15884adb40d5c03865a109f31be1",
         "preferredEngine": "webplayer",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsport1max": {
         "channelId": "live_tv_beinsport1max",
         "preferredEngine": "shaka",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_sportalfajer1": {
         "channelId": "live_tv_sportalfajer1",
         "preferredEngine": "embed",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_sportalfajer2": {
         "channelId": "live_tv_sportalfajer2",
         "preferredEngine": "embed",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_sportalfajer3": {
         "channelId": "live_tv_sportalfajer3",
-        "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "preferredEngine": "embed",
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsport2max": {
         "channelId": "live_tv_beinsport2max",
         "preferredEngine": "shaka",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinsport1": {
         "channelId": "live_tv_beinsport1",
         "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:33:01.856Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinseries": {
         "channelId": "live_tv_beinseries",
         "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T10:50:20.348Z"
+        "updatedAt": "2026-12-20T11:55:52.625Z"
       },
       "live_tv_beinmovies2": {
         "channelId": "live_tv_beinmovies2",
         "preferredEngine": "embed",
-        "updatedAt": "2026-12-20T10:46:42.859Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinseries2": {
         "channelId": "live_tv_beinseries2",
-        "preferredEngine": "hlsjs",
-        "updatedAt": "2026-12-20T11:29:25.064Z"
+        "preferredEngine": "embed",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
       },
       "live_tv_fatafeet": {
         "channelId": "live_tv_fatafeet",
         "preferredEngine": "embed",
-        "updatedAt": "2026-12-20T10:44:44.998Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
       },
       "live_tv_beinmoviesfirst": {
         "channelId": "live_tv_beinmoviesfirst",
         "preferredEngine": "embed",
-        "updatedAt": "2026-12-20T10:50:20.348Z"
+        "updatedAt": "2026-12-20T12:09:54.706Z"
+      },
+      "live_tv_sport_BeinSportsFrance3": {
+        "channelId": "live_tv_sport_BeinSportsFrance3",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSPORTS2Australia": {
+        "channelId": "live_tv_sport_beINSPORTS2Australia",
+        "preferredEngine": "shaka",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSPORTS3Australia": {
+        "channelId": "live_tv_sport_beINSPORTS3Australia",
+        "preferredEngine": "shaka",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSports1Australia": {
+        "channelId": "live_tv_sport_beINSports1Australia",
+        "preferredEngine": "shaka",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSPORTSUSA": {
+        "channelId": "live_tv_sport_beINSPORTSUSA",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSPORTSMAX1Turkey": {
+        "channelId": "live_tv_sport_beINSPORTSMAX1Turkey",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSportsHD4": {
+        "channelId": "live_tv_sport_beINSportsHD4",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSports3France": {
+        "channelId": "live_tv_sport_beINSports3France",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSports1France": {
+        "channelId": "live_tv_sport_beINSports1France",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSports1Turkey": {
+        "channelId": "live_tv_sport_beINSports1Turkey",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSports2France": {
+        "channelId": "live_tv_sport_beINSports2France",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSports2Turkey": {
+        "channelId": "live_tv_sport_beINSports2Turkey",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSportsHD7": {
+        "channelId": "live_tv_sport_beINSportsHD7",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:55:52.625Z"
+      },
+      "live_tv_sport_beINSportsHD5": {
+        "channelId": "live_tv_sport_beINSportsHD5",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:55:52.625Z"
+      },
+      "live_tv_sport_beINSportsHD6": {
+        "channelId": "live_tv_sport_beINSportsHD6",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:55:52.625Z"
+      },
+      "live_tv_sport_beINSportsMax6France": {
+        "channelId": "live_tv_sport_beINSportsMax6France",
+        "preferredEngine": "shaka",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSportsMax5France": {
+        "channelId": "live_tv_sport_beINSportsMax5France",
+        "preferredEngine": "shaka",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSportsMax2Turkey": {
+        "channelId": "live_tv_sport_beINSportsMax2Turkey",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSPORTS5Arabic": {
+        "channelId": "live_tv_sport_beINSPORTS5Arabic",
+        "preferredEngine": "embed",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSportUSA": {
+        "channelId": "live_tv_sport_beINSportUSA",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_new_auto_19995854d6a090ef8c78905cf4d22821": {
+        "channelId": "live_tv_new_auto_19995854d6a090ef8c78905cf4d22821",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_new_auto_485a47e38a3334d49e6a8cca23c5c806": {
+        "channelId": "live_tv_new_auto_485a47e38a3334d49e6a8cca23c5c806",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSPORTSenEspaol": {
+        "channelId": "live_tv_sport_beINSPORTSenEspaol",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSPORTS5Turkey": {
+        "channelId": "live_tv_sport_beINSPORTS5Turkey",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSports2Malaysia": {
+        "channelId": "live_tv_sport_beINSports2Malaysia",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSports10MaxFrance": {
+        "channelId": "live_tv_sport_beINSports10MaxFrance",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSports5MaxFrance": {
+        "channelId": "live_tv_sport_beINSports5MaxFrance",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSports3Malaysia": {
+        "channelId": "live_tv_sport_beINSports3Malaysia",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSports1Malaysia": {
+        "channelId": "live_tv_sport_beINSports1Malaysia",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_new_auto_83090a45836201840d6b5fcb2e1de21e": {
+        "channelId": "live_tv_new_auto_83090a45836201840d6b5fcb2e1de21e",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSports9HD": {
+        "channelId": "live_tv_sport_beINSports9HD",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:55:52.625Z"
+      },
+      "live_tv_sport_beINSports7MaxFrance": {
+        "channelId": "live_tv_sport_beINSports7MaxFrance",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:55:52.625Z"
+      },
+      "live_tv_sport_beINSports8HD": {
+        "channelId": "live_tv_sport_beINSports8HD",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSports9MaxFrance": {
+        "channelId": "live_tv_sport_beINSports9MaxFrance",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSports8MaxFrance": {
+        "channelId": "live_tv_sport_beINSports8MaxFrance",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSports6MaxFrance": {
+        "channelId": "live_tv_sport_beINSports6MaxFrance",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSportsEnglish": {
+        "channelId": "live_tv_sport_beINSportsEnglish",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSportsHD9": {
+        "channelId": "live_tv_sport_beINSportsHD9",
+        "preferredEngine": "embed",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSportsMAX7France": {
+        "channelId": "live_tv_sport_beINSportsMAX7France",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSportsArabia9HD": {
+        "channelId": "live_tv_sport_beINSportsArabia9HD",
+        "preferredEngine": "embed",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSportsHD8": {
+        "channelId": "live_tv_sport_beINSportsHD8",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSportsMAX10France": {
+        "channelId": "live_tv_sport_beINSportsMAX10France",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSportsMENA4Arabic": {
+        "channelId": "live_tv_sport_beINSportsMENA4Arabic",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSportsTrkiye4": {
+        "channelId": "live_tv_sport_beINSportsTrkiye4",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSportsMAX9France": {
+        "channelId": "live_tv_sport_beINSportsMAX9France",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSportsMalaysia": {
+        "channelId": "live_tv_sport_beINSportsMalaysia",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_sport_beINSportsMAX8France": {
+        "channelId": "live_tv_sport_beINSportsMAX8France",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
+      },
+      "live_tv_new_auto_c0269fb62c4575828dff7bf3d7490087": {
+        "channelId": "live_tv_new_auto_c0269fb62c4575828dff7bf3d7490087",
+        "preferredEngine": "hlsjs",
+        "updatedAt": "2026-12-20T11:59:31.651Z"
       }
     }
   },
@@ -307,5 +547,5 @@
     "customSet": false
   },
   "xApiKey": "memi_ak_357f13019ad9e957cf93d7daa1211354232437c41be00f40",
-  "updatedAt": "2026-12-20T11:33:05.928Z"
+  "updatedAt": "2026-12-20T12:10:03.969Z"
 }

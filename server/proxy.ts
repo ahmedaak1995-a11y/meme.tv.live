@@ -3,6 +3,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import type { Request, Response } from 'express';
+import { upstreamConnectionManager } from './upstreamConnectionManager.ts';
 
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
@@ -15,15 +16,24 @@ const MAX_LOGO_BYTES = 2 * 1024 * 1024;
 const insecureHttpsAgent = new https.Agent({
   rejectUnauthorized: false,
   keepAlive: true,
+  maxSockets: 128,
+  maxFreeSockets: 32,
+  keepAliveMsecs: 15_000,
 });
 
 const secureHttpsAgent = new https.Agent({
   rejectUnauthorized: true,
   keepAlive: true,
+  maxSockets: 128,
+  maxFreeSockets: 32,
+  keepAliveMsecs: 15_000,
 });
 
 const httpAgent = new http.Agent({
   keepAlive: true,
+  maxSockets: 128,
+  maxFreeSockets: 32,
+  keepAliveMsecs: 15_000,
 });
 
 function isPrivateOrReservedIPv4(ip: string): boolean {
@@ -111,15 +121,7 @@ export async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
     return parsed;
   }
 
-  const records = await dns.lookup(hostname, { all: true, verbatim: true });
-  if (!records || records.length === 0) {
-    throw new Error('تعذر حل عنوان الخادم');
-  }
-  for (const rec of records) {
-    if (isPrivateOrReservedIP(rec.address)) {
-      throw new Error('عنوان الخادم يشير إلى شبكة خاصة محظورة');
-    }
-  }
+  await upstreamConnectionManager.lookupPublicDnsCached(hostname, isPrivateOrReservedIP);
 
   return parsed;
 }
@@ -180,25 +182,37 @@ async function openUpstreamStream(
       reqHeaders['Range'] = rangeHeader;
     }
 
-    const res = await new Promise<http.IncomingMessage>((resolve, reject) => {
-      const client = isHttps ? https : http;
-      const req = client.request(
-        safeUrl,
-        {
-          method: 'GET',
-          headers: reqHeaders,
-          agent: isHttps ? (acceptSSL ? insecureHttpsAgent : secureHttpsAgent) : httpAgent,
-          timeout: timeoutMs,
-        },
-        (incoming) => resolve(incoming)
-      );
+    const openOnce = () =>
+      new Promise<http.IncomingMessage>((resolve, reject) => {
+        const client = isHttps ? https : http;
+        const req = client.request(
+          safeUrl,
+          {
+            method: 'GET',
+            headers: reqHeaders,
+            agent: isHttps ? (acceptSSL ? insecureHttpsAgent : secureHttpsAgent) : httpAgent,
+            timeout: timeoutMs,
+          },
+          (incoming) => resolve(incoming)
+        );
 
-      req.on('timeout', () => {
-        req.destroy(new Error('انتهت مهلة الاتصال بمصدر البث'));
+        req.on('timeout', () => {
+          req.destroy(new Error('انتهت مهلة الاتصال بمصدر البث'));
+        });
+        req.on('error', (err) => reject(err));
+        req.end();
       });
-      req.on('error', (err) => reject(err));
-      req.end();
-    });
+
+    let res: http.IncomingMessage;
+    try {
+      res = await openOnce();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      const isTransientSocketErr = /ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|socket hang up|انتهت مهلة/i.test(msg);
+      if (!isTransientSocketErr) throw err;
+      await new Promise((r) => setTimeout(r, 120));
+      res = await openOnce();
+    }
 
     const status = res.statusCode || 502;
     const location = res.headers.location;

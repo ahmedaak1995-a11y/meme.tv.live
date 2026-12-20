@@ -17,6 +17,7 @@ data class StreamSourceItem(
     val healthy: Boolean = true,
     val referer: String? = null,
     val userAgent: String? = null,
+    val headers: Map<String, String> = emptyMap(),
     val kidHex: String? = null,
     val keyHex: String? = null,
     val originHost: String = "",
@@ -46,6 +47,7 @@ data class BeinRepairStatus(
 data class BootstrapData(
     val siteName: String,
     val fgCode: String,
+    val logoUrl: String = "",
     val tvTopics: List<TopicItem>,
     val radioTopics: List<TopicItem>,
     val beinChannels: List<ChannelItem>,
@@ -55,5 +57,6 @@ data class BootstrapData(
 data class ChannelStreamsBundle(
     val channelId: String,
     val recommendedEngine: String,
+    val officialPlayerUrl: String? = null,
     val sources: List<StreamSourceItem>
 )

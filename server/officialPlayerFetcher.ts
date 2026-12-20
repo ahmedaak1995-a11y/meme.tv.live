@@ -1,15 +1,17 @@
 import type { BroadcastChannel, BroadcastKind, PlayerEngineId, StreamSource } from '../src/types/broadcast.ts';
 import { adminStore } from './adminStore.ts';
 import { beinRepairEngine, repairAndRankBeinSources } from './beinRepairEngine.ts';
-import { dramaLiveService } from './dramaliveService.ts';
+import { buildOfficialPlayerUrl, dramaLiveService, type UpstreamPlayersCatalog } from './dramaliveService.ts';
 import { enrichSourcesWithDiversityAndEngines, fastStreamScanner } from './fastStreamScanner.ts';
 import { silentCrawler } from './firecrawlCrawler.ts';
+import { upstreamConnectionManager } from './upstreamConnectionManager.ts';
 
 export interface OfficialPlayerBundle {
   channelId: string;
   channel?: BroadcastChannel;
   officialPlayerUrl: string | null;
   webPlayerEndpoint: string;
+  upstreamPlayers?: UpstreamPlayersCatalog;
   sources: StreamSource[];
   primarySourceIndex: number;
   preferredEngine?: BroadcastChannel['preferredEngine'];
@@ -41,12 +43,24 @@ function summarizeWorkingEngines(sources: StreamSource[]): {
   };
 }
 
+function attachMainSourcePlayers(
+  sources: StreamSource[],
+  webPlayerUrl: string,
+  webPlayerSecret: string
+): StreamSource[] {
+  return sources.map((s) => {
+    if (s.format === 'iframe') return s;
+    const signedUrl =
+      buildOfficialPlayerUrl(s, webPlayerUrl, webPlayerSecret) || s.officialPlayerUrl;
+    return signedUrl ? { ...s, officialPlayerUrl: signedUrl } : s;
+  });
+}
+
 const bundleCache = new Map<string, { payload: OfficialPlayerBundle; expiresAt: number }>();
 const BUNDLE_TTL_MS = 25_000;
 
 export function pickOfficialPlayerUrl(sources: StreamSource[]): string | null {
   if (!Array.isArray(sources) || sources.length === 0) return null;
-  // Prefer verified direct stream wrapped with the main source webPlayerUrl
   const verifiedWithOfficial = sources.find(
     (s) => s.status === 'verified' && s.officialPlayerUrl && s.officialPlayerUrl.startsWith('http')
   );
@@ -111,25 +125,32 @@ export async function resolveOfficialPlayerBundle(
     return { ...cachedEntry.payload, cached: true };
   }
 
-  const endpoints = await dramaLiveService.ensureSettings(false);
+  const [endpoints, upstreamPlayers] = await Promise.all([
+    dramaLiveService.ensureSettings(forceRefresh),
+    dramaLiveService.getUpstreamPlayersCatalog(forceRefresh).catch(() => undefined),
+  ]);
+  const secret = (endpoints as unknown as { webPlayerSecret?: string }).webPlayerSecret || 'REPLACE_WITH_YOUR_SECRET';
   const customChannel = adminStore.getCustomChannelById(channelId);
   const override = adminStore.getChannelOverride(channelId);
 
   if (customChannel) {
     const extra = adminStore.getExtraServersForChannel(channelId);
+    const signed = attachMainSourcePlayers([...customChannel.sources, ...extra], endpoints.webPlayerUrl, secret);
     const enrichedSources = enrichSourcesWithDiversityAndEngines(
-      [...customChannel.sources, ...extra],
+      signed,
       type === 'radio'
     ).map((s, idx) => ({
       ...s,
       label: `سيرفر ${idx + 1} · ${s.label.replace(/^سيرفر\s+\d+\s*·\s*/, '')}`,
     }));
+    void upstreamConnectionManager.prewarmStreamOrigins(enrichedSources.slice(0, 4).map((s) => s.url), 4);
     const meta = summarizeWorkingEngines(enrichedSources);
     const bundle: OfficialPlayerBundle = {
       channelId,
       channel: { ...customChannel, sources: enrichedSources },
       officialPlayerUrl: pickOfficialPlayerUrl(enrichedSources),
       webPlayerEndpoint: endpoints.webPlayerUrl,
+      upstreamPlayers,
       sources: enrichedSources,
       primarySourceIndex: pickFastestFirstPlayIndex(enrichedSources),
       preferredEngine: override?.preferredEngine || customChannel.preferredEngine,
@@ -142,7 +163,6 @@ export async function resolveOfficialPlayerBundle(
     return bundle;
   }
 
-  // Try repaired beIN cache & warm fast-scan index first for zero-wait first click
   if (!forceRefresh) {
     const repaired = beinRepairEngine.getRepairedStreams(channelId);
     const warm = fastStreamScanner.getCached(channelId);
@@ -154,12 +174,15 @@ export async function resolveOfficialPlayerBundle(
         ...extra.filter((s) => !seen.has(s.url)),
         ...indexed,
       ]);
-      const merged = enrichSourcesWithDiversityAndEngines(mergedRaw, type === 'radio');
+      const withOfficialPlayers = attachMainSourcePlayers(mergedRaw, endpoints.webPlayerUrl, secret);
+      const merged = enrichSourcesWithDiversityAndEngines(withOfficialPlayers, type === 'radio');
+      void upstreamConnectionManager.prewarmStreamOrigins(merged.slice(0, 4).map((s) => s.url), 4);
       const meta = summarizeWorkingEngines(merged);
       const bundle: OfficialPlayerBundle = {
         channelId,
         officialPlayerUrl: pickOfficialPlayerUrl(merged),
         webPlayerEndpoint: endpoints.webPlayerUrl,
+        upstreamPlayers,
         sources: merged,
         primarySourceIndex: pickFastestFirstPlayIndex(merged),
         preferredEngine: override?.preferredEngine,
@@ -176,14 +199,15 @@ export async function resolveOfficialPlayerBundle(
     }
   }
 
-  // Fresh fetch from main source
   const payload = await dramaLiveService.getChannelStreams(channelId, type, fgCode, lang, forceRefresh);
   const fastScanEnabled = adminStore.getPublicConfig().fastScanEnabled ?? true;
   const rankedRaw =
     fastScanEnabled && payload.sources.length > 1
       ? await fastStreamScanner.probeAndCache(channelId, payload.sources, 820)
       : payload.sources;
-  const rankedSources = enrichSourcesWithDiversityAndEngines(rankedRaw, type === 'radio');
+  const signedRanked = attachMainSourcePlayers(rankedRaw, endpoints.webPlayerUrl, secret);
+  const rankedSources = enrichSourcesWithDiversityAndEngines(signedRanked, type === 'radio');
+  void upstreamConnectionManager.prewarmStreamOrigins(rankedSources.slice(0, 4).map((s) => s.url), 4);
   const meta = summarizeWorkingEngines(rankedSources);
 
   const bundle: OfficialPlayerBundle = {
@@ -193,6 +217,7 @@ export async function resolveOfficialPlayerBundle(
       : undefined,
     officialPlayerUrl: pickOfficialPlayerUrl(rankedSources),
     webPlayerEndpoint: endpoints.webPlayerUrl,
+    upstreamPlayers,
     sources: rankedSources,
     primarySourceIndex: pickFastestFirstPlayIndex(rankedSources),
     preferredEngine: override?.preferredEngine,

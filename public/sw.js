@@ -2,7 +2,7 @@
  * Caches only static shell assets while strictly bypassing live TV streams,
  * backend API calls, and Firebase/Auth traffic so playback & cloud sync stay live.
  */
-const CACHE_NAME = 'memi-tv-shell-v1';
+const CACHE_NAME = 'memi-tv-shell-v2';
 const SHELL_ASSETS = [
   '/',
   '/manifest.webmanifest',

@@ -238,18 +238,18 @@ class SilentFirecrawlCrawler {
       this.snapshot.channelsIndexed = Math.max(this.snapshot.channelsIndexed, channelMap.size);
       this.addLog(`تم تحديث ${targetTopics.length} باقة وفهرسة ${channelMap.size} قناة مباشرة`);
 
-      // 4. Silently resolve ALL servers per priority channel in small bounded batches (fast, zero hammering)
+      // 4. Silently resolve ALL servers per priority channel + rotating batch of remaining channels
       this.snapshot.phase = 'servers';
-      const priorityChannels = Array.from(channelMap.values()).filter(
+      const allChannels = Array.from(channelMap.values());
+      const priorityChannels = allChannels.filter(
         (ch) =>
           ch.topicId === 'bein_sport' ||
           ch.id.includes('beinsport') ||
           cfg.featuredChannelIds.includes(ch.id)
       );
-      const crawlList = (priorityChannels.length > 0 ? priorityChannels : Array.from(channelMap.values())).slice(
-        0,
-        force ? 36 : 16
-      );
+      const priorityIds = new Set(priorityChannels.map((c) => c.id));
+      const secondaryChannels = allChannels.filter((ch) => !priorityIds.has(ch.id));
+      const crawlList = [...priorityChannels, ...secondaryChannels].slice(0, force ? 48 : 24);
 
       let resolvedChannels = 0;
       let totalServers = 0;
@@ -279,14 +279,22 @@ class SilentFirecrawlCrawler {
         );
       }
 
-      this.snapshot.channelsWithServers = resolvedChannels;
-      this.snapshot.totalServersResolved = totalServers;
-      this.snapshot.verifiedServersCount = verifiedServers;
+      // Accumulate global totals across indexed snapshot so stats stay accurate
+      let totalIndexedServers = 0;
+      let totalIndexedVerified = 0;
+      for (const list of this.streamsIndex.values()) {
+        totalIndexedServers += list.length;
+        totalIndexedVerified += list.filter((s) => s.status === 'verified' || s.probeHealthy).length;
+      }
+
+      this.snapshot.channelsWithServers = Math.max(resolvedChannels, this.streamsIndex.size);
+      this.snapshot.totalServersResolved = Math.max(totalServers, totalIndexedServers);
+      this.snapshot.verifiedServersCount = Math.max(verifiedServers, totalIndexedVerified);
       this.snapshot.phase = 'done';
       this.snapshot.finishedAt = new Date().toISOString();
       this.snapshot.lastSuccessAt = this.snapshot.finishedAt;
       this.addLog(
-        `اكتمل الزحف: ${resolvedChannels} قناة · ${totalServers} سيرفر (${verifiedServers} مؤكد)`
+        `اكتمل الزحف: ${this.snapshot.channelsWithServers} قناة · ${this.snapshot.totalServersResolved} سيرفر (${this.snapshot.verifiedServersCount} مؤكد)`
       );
       this.saveSnapshot();
     } catch (err) {

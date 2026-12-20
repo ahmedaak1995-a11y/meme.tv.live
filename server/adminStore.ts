@@ -69,7 +69,7 @@ const DEFAULT_PUBLIC_CONFIG: PublicSiteConfig = {
   accentPreset: 'violet',
   motionEnabled: true,
 
-  watermarkEnabled: false,
+  watermarkEnabled: true,
   watermarkUrl: '/assets/aistudio/file_00000000eea88210839f71284307351e_f7aa0987.png',
   watermarkPosition: 'top-right',
   watermarkX: 93,

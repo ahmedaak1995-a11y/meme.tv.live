@@ -1,25 +1,25 @@
 @keyframes introStadiumZoom {
   0% {
-    transform: scale(1.02) translate3d(0, 0, 0);
+    transform: scale(1.01) translate3d(0, 0, 0);
   }
   100% {
-    transform: scale(1.13) translate3d(-1.2%, -0.8%, 0);
+    transform: scale(1.1) translate3d(-1%, -0.5%, 0);
   }
 }
 
 @keyframes introLightSweep {
   0% {
-    transform: translateX(120%) skewX(-18deg);
+    transform: translateX(120%) skewX(-16deg);
     opacity: 0;
   }
   20% {
-    opacity: 0.28;
+    opacity: 0.16;
   }
   70% {
-    opacity: 0.22;
+    opacity: 0.12;
   }
   100% {
-    transform: translateX(-140%) skewX(-18deg);
+    transform: translateX(-140%) skewX(-16deg);
     opacity: 0;
   }
 }
@@ -27,23 +27,19 @@
 @keyframes introLogoEnter {
   0% {
     opacity: 0;
-    transform: scale(0.84) translateY(16px);
-    filter: blur(8px);
+    transform: scale(0.92) translateY(12px);
   }
   22% {
     opacity: 1;
     transform: scale(1) translateY(0);
-    filter: blur(0);
   }
   88% {
     opacity: 1;
     transform: scale(1.02) translateY(0);
-    filter: blur(0);
   }
   100% {
     opacity: 0;
-    transform: scale(1.06) translateY(-6px);
-    filter: blur(2px);
+    transform: scale(1.04) translateY(-4px);
   }
 }
 

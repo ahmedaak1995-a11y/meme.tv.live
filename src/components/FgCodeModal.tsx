@@ -39,9 +39,9 @@ export function FgCodeModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="fg-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
     >
-      <div className="w-full max-w-md rounded-2xl border border-white/12 bg-[#121620] p-5 shadow-2xl">
+      <div className="w-full max-w-md rounded-2xl border border-white/[0.1] bg-[#12151C] p-5">
         <div className="mb-4 flex items-center justify-between border-b border-white/8 pb-3">
           <div className="flex items-center gap-2">
             <KeyRound className="h-5 w-5 text-amber-400" />

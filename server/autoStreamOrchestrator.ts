@@ -9,6 +9,7 @@ import { fastStreamScanner } from './fastStreamScanner.ts';
 import { silentCrawler } from './firecrawlCrawler.ts';
 import { clearOfficialPlayerCache, pruneOfficialPlayerCache } from './officialPlayerFetcher.ts';
 import { optimizeChannelsBestPlayers } from './playerOptimizer.ts';
+import { upstreamConnectionManager } from './upstreamConnectionManager.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'server', 'data');
 const STATUS_FILE = path.resolve(DATA_DIR, 'automation-status.json');
@@ -292,6 +293,13 @@ class AutoStreamOrchestrator {
       if (items.length === 0) return;
 
       const stats = await fastStreamScanner.scanChannelBatch(items, 6, 750);
+      const warmUrls = items
+        .flatMap((it) => fastStreamScanner.getCached(it.channel.id)?.sources.slice(0, 1) || [])
+        .map((s) => s.url)
+        .filter(Boolean);
+      if (warmUrls.length > 0) {
+        void upstreamConnectionManager.prewarmStreamOrigins(warmUrls, 6);
+      }
       this.status.fastServers = {
         running: false,
         cycles: this.status.fastServers.cycles + 1,
@@ -363,11 +371,13 @@ class AutoStreamOrchestrator {
       dramaLiveService.clearCaches();
       fastStreamScanner.clear();
       clearOfficialPlayerCache();
+      upstreamConnectionManager.clearDnsCache();
       prunedEntries = 1;
     } else {
       prunedEntries += dramaLiveService.pruneExpiredCaches();
       prunedEntries += fastStreamScanner.pruneStaleEntries();
       prunedEntries += pruneOfficialPlayerCache();
+      prunedEntries += upstreamConnectionManager.pruneCaches();
     }
 
     this.status.cacheCleanup = {

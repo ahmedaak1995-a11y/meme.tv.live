@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Download,
   Home,
   Radio,
   RefreshCw,
@@ -42,6 +43,11 @@ const BACKGROUND_REFRESH_MS = 20_000;
 const EXCLUDED_TOPIC_IDS = new Set(['live_matches']);
 
 type AppScreen = 'home' | 'bein' | 'channels' | 'radio' | 'favorites' | 'player';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+}
 
 function isAdminPath(pathname: string): boolean {
   return pathname.replace(/\/+$/, '') === '/meme';
@@ -108,6 +114,7 @@ export default function App() {
   const [syncingAll, setSyncingAll] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [installPromptEvent, setInstallPromptEvent] = useState<BeforeInstallPromptEvent | null>(null);
 
   const prefetchedMapRef = useRef<Map<string, number>>(new Map());
   const activeChannelRef = useRef<BroadcastChannel | null>(null);
@@ -121,11 +128,36 @@ export default function App() {
   const effectiveFgCode = siteConfig?.fgCode || DEFAULT_FG_CODE;
   const accent = getAccentPalette(siteConfig?.accentPreset);
   const template = getSiteTemplate(siteConfig?.siteTemplate);
-  const copyrightText = siteConfig?.copyrightText || '© 2027 ميمي - MEMI · جميع الحقوق محفوظة';
   const siteName = siteConfig?.siteName || 'ميمي';
   const siteBrandTag = siteConfig?.siteBrandTag || 'MEMI TV';
   const brandIconSrc = siteConfig?.logoUrl || DEFAULT_APP_ICON_SRC;
   const autoRefreshMs = Math.max(20, siteConfig?.syncIntervalSeconds || 20) * 1000;
+
+  useEffect(() => {
+    const onBeforeInstallPrompt = (event: Event) => {
+      event.preventDefault();
+      setInstallPromptEvent(event as BeforeInstallPromptEvent);
+    };
+    const onAppInstalled = () => {
+      setInstallPromptEvent(null);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+    window.addEventListener('appinstalled', onAppInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+      window.removeEventListener('appinstalled', onAppInstalled);
+    };
+  }, []);
+
+  const handleInstallAndroidApp = useCallback(async () => {
+    if (!installPromptEvent) return;
+    try {
+      await installPromptEvent.prompt();
+      await installPromptEvent.userChoice;
+    } finally {
+      setInstallPromptEvent(null);
+    }
+  }, [installPromptEvent]);
 
   const navigateTo = useCallback((path: string) => {
     if (typeof window !== 'undefined' && window.location.pathname !== path) {
@@ -817,6 +849,18 @@ export default function App() {
         </div>
 
         <div className="flex flex-col items-center gap-2 w-full">
+          {installPromptEvent && (
+            <button
+              type="button"
+              aria-label="تثبيت التطبيق"
+              onClick={() => void handleInstallAndroidApp()}
+              className="flex w-full flex-col items-center justify-center gap-1 rounded-xl bg-blue-600 py-2 text-[11px] font-medium text-white hover:bg-blue-500"
+            >
+              <Download className="h-4 w-4" />
+              <span>تثبيت</span>
+            </button>
+          )}
+
           <button
             type="button"
             aria-label="بحث"
@@ -849,7 +893,7 @@ export default function App() {
       {/* Android Content Scaffold */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Android Top App Bar */}
-        <header className="sticky top-0 z-40 flex h-14 items-center justify-between gap-3 border-b border-white/[0.08] bg-[#0B0D12]/95 px-4 sm:px-6">
+        <header className="sticky top-0 z-40 flex h-14 items-center justify-between gap-3 border-b border-white/[0.08] bg-[#0B0D12] px-4 sm:px-6">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
@@ -871,11 +915,22 @@ export default function App() {
             </span>
             <span className="hidden sm:inline text-slate-600" aria-hidden="true">·</span>
             <span className="hidden sm:inline truncate text-xs text-slate-400">
-              {screen === 'home' ? 'واجهة البث المباشر' : activeTopicName}
+              {screen === 'home' ? 'تطبيق البث المباشر' : activeTopicName}
             </span>
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            {installPromptEvent && (
+              <button
+                type="button"
+                onClick={() => void handleInstallAndroidApp()}
+                className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-xl bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-500"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>تثبيت التطبيق</span>
+              </button>
+            )}
+
             <button
               type="button"
               aria-label="بحث"
@@ -1126,58 +1181,65 @@ export default function App() {
             </div>
           )}
         </main>
-
-        <footer className="mt-auto border-t border-white/[0.08] px-4 py-4 text-center text-xs text-slate-500">
-          <p>{copyrightText}</p>
-        </footer>
       </div>
 
       {/* Android Material 3 Mobile Bottom Navigation Bar */}
       <nav
         aria-label="التنقل السفلي"
-        className="fixed bottom-0 inset-x-0 z-40 grid grid-cols-4 border-t border-white/[0.08] bg-[#0D1016]/95 md:hidden safe-bottom"
+        className="fixed bottom-0 inset-x-0 z-40 grid grid-cols-5 border-t border-white/[0.08] bg-[#0D1016] md:hidden safe-bottom"
       >
         <button
           type="button"
           onClick={handleGoHome}
-          className={`flex flex-col items-center justify-center gap-1 min-h-[56px] text-[11px] font-medium ${
+          className={`flex flex-col items-center justify-center gap-1 min-h-[56px] text-[10px] font-medium ${
             screen === 'home' ? 'text-blue-400' : 'text-slate-400'
           }`}
         >
-          <Home className="h-5 w-5" />
+          <Home className="h-4 w-4" />
           <span>الرئيسية</span>
         </button>
 
         <button
           type="button"
           onClick={handleOpenBein}
-          className={`flex flex-col items-center justify-center gap-1 min-h-[56px] text-[11px] font-medium ${
+          className={`flex flex-col items-center justify-center gap-1 min-h-[56px] text-[10px] font-medium ${
             screen === 'bein' ? 'text-blue-400' : 'text-slate-400'
           }`}
         >
-          <Trophy className="h-5 w-5" />
+          <Trophy className="h-4 w-4" />
           <span>beIN</span>
         </button>
 
         <button
           type="button"
           onClick={() => handleOpenChannels()}
-          className={`flex flex-col items-center justify-center gap-1 min-h-[56px] text-[11px] font-medium ${
+          className={`flex flex-col items-center justify-center gap-1 min-h-[56px] text-[10px] font-medium ${
             screen === 'channels' || screen === 'player' ? 'text-blue-400' : 'text-slate-400'
           }`}
         >
-          <Tv className="h-5 w-5" />
+          <Tv className="h-4 w-4" />
           <span>القنوات</span>
         </button>
 
         <button
           type="button"
+          onClick={handleOpenRadio}
+          className={`flex flex-col items-center justify-center gap-1 min-h-[56px] text-[10px] font-medium ${
+            screen === 'radio' ? 'text-blue-400' : 'text-slate-400'
+          }`}
+        >
+          <Radio className="h-4 w-4" />
+          <span>الإذاعة</span>
+        </button>
+
+        <button
+          type="button"
           onClick={handleOpenFavorites}
-          className={`flex flex-col items-center justify-center gap-1 min-h-[56px] text-[11px] font-medium ${
+          className={`flex flex-col items-center justify-center gap-1 min-h-[56px] text-[10px] font-medium ${
             screen === 'favorites' ? 'text-blue-400' : 'text-slate-400'
           }`}
         >
-          <Star className="h-5 w-5" />
+          <Star className="h-4 w-4" />
           <span>المفضلة</span>
         </button>
       </nav>

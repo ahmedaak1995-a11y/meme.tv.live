@@ -20,6 +20,7 @@ import {
 } from './server/officialPlayerFetcher.ts';
 import { optimizeChannelsBestPlayers } from './server/playerOptimizer.ts';
 import { handleLogoProxy, handleStreamProxy } from './server/proxy.ts';
+import { upstreamConnectionManager } from './server/upstreamConnectionManager.ts';
 import type { BroadcastKind } from './src/types/broadcast.ts';
 import type {
   ChannelOverrideEntry,
@@ -342,8 +343,25 @@ async function createApp() {
     res.json({ summary: beinRepairEngine.getSummary() });
   });
 
+  app.get('/api/upstream/players', async (req, res) => {
+    try {
+      const refresh = req.query.refresh === '1';
+      const catalog = await dramaLiveService.getUpstreamPlayersCatalog(refresh);
+      res.json({ ok: true, ...catalog });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'تعذر جلب مشغلات المصدر الرئيسي',
+      });
+    }
+  });
+
   app.get('/api/automation/status', (_req, res) => {
-    res.json({ automation: autoStreamOrchestrator.getStatus(), bein: beinRepairEngine.getSummary() });
+    res.json({
+      automation: autoStreamOrchestrator.getStatus(),
+      bein: beinRepairEngine.getSummary(),
+      connection: upstreamConnectionManager.getTelemetry(),
+    });
   });
 
   // Real Android App REST API v1 — Authenticated via persistent X-API-Key header
@@ -450,6 +468,40 @@ async function createApp() {
       res.json({ ok: true, ...bundle });
     } catch (err) {
       res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'فشل جلب سيرفرات القناة' });
+    }
+  });
+
+  app.get('/api/v1/android/search', requireAndroidApiKey, async (req, res) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      if (!q) {
+        res.json({ ok: true, channels: [] });
+        return;
+      }
+      if (q.length > 80) {
+        res.status(400).json({ ok: false, error: 'عبارة البحث طويلة جداً' });
+        return;
+      }
+      const fgCode = parseFgCode(req.query.fgCode);
+      const lower = q.toLowerCase();
+      const customMatches = adminStore
+        .getPublicConfig()
+        .customChannels.filter((c) => c.name.toLowerCase().includes(lower))
+        .flatMap((c) => {
+          const mapped = adminStore.getCustomChannelById(c.id);
+          return mapped ? [mapped] : [];
+        });
+      const upstream = await dramaLiveService.searchChannels(q, fgCode, 'ar');
+      res.json({
+        ok: true,
+        query: q,
+        channels: adminStore.applyOverridesToChannels([...customMatches, ...upstream]),
+      });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'فشل البحث في القنوات',
+      });
     }
   });
 
@@ -944,6 +996,7 @@ async function createApp() {
     dramaLiveService.clearCaches();
     fastStreamScanner.clear();
     clearOfficialPlayerCache();
+    upstreamConnectionManager.clearDnsCache();
     res.json({ ok: true, message: 'تم مسح الذاكرة المؤقتة بنجاح' });
   });
 

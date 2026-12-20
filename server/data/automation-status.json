@@ -9,32 +9,32 @@
   },
   "bestPlayer": {
     "running": false,
-    "cycles": 48,
-    "lastRunAt": "2026-12-20T11:30:46.845Z",
-    "totalEvaluated": 36,
-    "updatedCount": 0
+    "cycles": 99,
+    "lastRunAt": "2026-12-20T11:59:16.651Z",
+    "totalEvaluated": 84,
+    "updatedCount": 1
   },
   "fastServers": {
     "running": false,
-    "cycles": 33,
-    "lastRunAt": "2026-12-20T11:30:45.338Z",
+    "cycles": 71,
+    "lastRunAt": "2026-12-20T11:59:30.156Z",
     "channelsRefreshed": 12,
-    "healthyServers": 2,
-    "avgLatencyMs": 221
+    "healthyServers": 0,
+    "avgLatencyMs": 0
   },
   "fastPlayGuarantee": {
     "running": false,
-    "cycles": 36,
-    "lastRunAt": "2026-12-20T11:30:54.433Z",
-    "totalChannels": 36,
-    "guaranteedCount": 10,
+    "cycles": 75,
+    "lastRunAt": "2026-12-20T11:59:28.596Z",
+    "totalChannels": 84,
+    "guaranteedCount": 18,
     "avgFirstLatencyMs": 12
   },
   "cacheCleanup": {
-    "cycles": 10,
-    "lastRunAt": "2026-12-20T11:30:31.819Z",
-    "lastPrunedEntries": 9,
-    "totalPrunedEntries": 133
+    "cycles": 21,
+    "lastRunAt": "2026-12-20T11:58:46.626Z",
+    "lastPrunedEntries": 31,
+    "totalPrunedEntries": 400
   },
   "lastError": null
 }

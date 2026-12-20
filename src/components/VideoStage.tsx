@@ -5,9 +5,9 @@ import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
-  Cpu,
   Maximize,
   Minimize,
+  MonitorPlay,
   Pause,
   PictureInPicture2,
   Play,
@@ -19,7 +19,6 @@ import {
   Tv,
   Volume2,
   VolumeX,
-  Wifi,
   ArrowRight,
 } from 'lucide-react';
 import type {
@@ -37,6 +36,7 @@ import type {
 import { getAccentPalette, getSiteTemplate } from '../utils/accentTheme';
 import { engineBenchmarker } from '../utils/engineBenchmarker';
 import {
+  buildPlaybackCompatibilityPlan,
   ENGINE_LABELS,
   formatResolutionBadge,
   getCompatibleEngines,
@@ -328,6 +328,7 @@ export function VideoStage({
   const [isMuted, setIsMuted] = useState(siteConfig?.defaultMuted ?? false);
   const [volume, setVolume] = useState(0.9);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isTheaterMode, setIsTheaterMode] = useState(false);
   const [videoFit, setVideoFit] = useState<VideoFitMode>(siteConfig?.defaultVideoFit || 'contain');
   const [controlsVisible, setControlsVisible] = useState(true);
   const [streamError, setStreamError] = useState<string | null>(null);
@@ -346,6 +347,7 @@ export function VideoStage({
   const [liveResolutionHeight, setLiveResolutionHeight] = useState<number>(0);
   const [adaptiveCapHeight, setAdaptiveCapHeight] = useState<number>(0);
   const [abrNotice, setAbrNotice] = useState<string | null>(null);
+  const [showQuickOptions, setShowQuickOptions] = useState<boolean>(false);
 
   const goodSamplesRef = useRef<number>(0);
   const stallCountRef = useRef<number>(0);
@@ -364,6 +366,8 @@ export function VideoStage({
   const allowFitToggle = siteConfig?.allowFitToggle ?? true;
   const allowVolumeControl = siteConfig?.allowVolumeControl ?? true;
   const autoHideSec = Math.max(0, Math.min(30, siteConfig?.autoHideControlsSec ?? 5));
+  const isImmersive = isTheaterMode || isFullscreen;
+  const theaterHideSec = isImmersive ? (autoHideSec > 0 ? autoHideSec : 4) : autoHideSec;
 
   const cycleVideoFit = useCallback(() => {
     setVideoFit((prev) => (prev === 'contain' ? 'cover' : prev === 'cover' ? 'fill' : 'contain'));
@@ -375,15 +379,15 @@ export function VideoStage({
       window.clearTimeout(hideControlsTimerRef.current);
       hideControlsTimerRef.current = null;
     }
-    if (autoHideSec > 0) {
+    if (theaterHideSec > 0) {
       hideControlsTimerRef.current = window.setTimeout(() => {
         setControlsVisible(false);
-      }, autoHideSec * 1000);
+      }, theaterHideSec * 1000);
     }
-  }, [autoHideSec]);
+  }, [theaterHideSec]);
 
   useEffect(() => {
-    if (autoHideSec === 0) {
+    if (theaterHideSec === 0) {
       setControlsVisible(true);
       if (hideControlsTimerRef.current !== null) {
         window.clearTimeout(hideControlsTimerRef.current);
@@ -398,7 +402,7 @@ export function VideoStage({
         hideControlsTimerRef.current = null;
       }
     };
-  }, [autoHideSec, isFullscreen, channel?.id, revealControlsTemporarily]);
+  }, [theaterHideSec, isFullscreen, isTheaterMode, channel?.id, revealControlsTemporarily]);
 
   useEffect(() => {
     if (siteConfig?.defaultVideoFit) {
@@ -782,20 +786,25 @@ export function VideoStage({
           triedEnginesRef.current = [...triedEnginesRef.current, fastestNext];
           engineStartTsRef.current = Date.now();
           setIsFatalError(false);
-          setStreamError(`تحويل تلقائي سريع إلى مشغل ${ENGINE_LABELS[fastestNext]}...`);
+          setStreamError(null);
+          setIsBuffering(true);
           setActiveEngine(fastestNext);
           return;
         }
       }
 
-      // 2. Silently pick the fastest healthy untried backup server (when autoFailoverEnabled is on)
+      // 2. Silently pick the next best server from the compatibility plan (when autoFailoverEnabled is on)
       if (autoFailoverEnabled) {
         failedIndicesRef.current.add(activeSourceIndex);
-        const nextBestIdx = pickFastestBackupSourceIndex(
-          sources,
-          activeSourceIndex,
-          failedIndicesRef.current
-        );
+        const plan = buildPlaybackCompatibilityPlan(sources, isRadioOrAudio, preferredEngine);
+        const plannedNext = plan.find((step) => !failedIndicesRef.current.has(step.sourceIndex));
+        const nextBestIdx =
+          plannedNext?.sourceIndex ??
+          pickFastestBackupSourceIndex(
+            sources,
+            activeSourceIndex,
+            failedIndicesRef.current
+          );
         if (nextBestIdx >= 0) {
           setIsFatalError(false);
           setStreamError(null);
@@ -943,12 +952,14 @@ export function VideoStage({
         setActiveEngine('hlsjs');
       } else if (msg.type === 'player:disconnected') {
         tryFailoverOrError(msg.reason || 'انقطاع البث');
+      } else if (msg.type === 'player:activity') {
+        revealControlsTemporarily();
       }
     };
 
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [useClapprEngine, activeStreamKey, reloadNonce, videoFit, tryFailoverOrError]);
+  }, [useClapprEngine, activeStreamKey, reloadNonce, videoFit, tryFailoverOrError, revealControlsTemporarily]);
 
   const officialIframeSrc = useMemo(() => {
     if (!useClapprEngine || !activeSource) return '';
@@ -1552,6 +1563,22 @@ export function VideoStage({
     }
   }, []);
 
+  const toggleTheaterMode = useCallback(() => {
+    setIsTheaterMode((prev) => {
+      const next = !prev;
+      if (next) {
+        const el = stageShellRef.current;
+        if (!document.fullscreenElement && el?.requestFullscreen) {
+          el.requestFullscreen().catch(() => undefined);
+        }
+      } else if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => undefined);
+      }
+      return next;
+    });
+    revealControlsTemporarily();
+  }, [revealControlsTemporarily]);
+
   const handleQualityChange = useCallback(
     (qualityId: number) => {
       setSelectedQuality(qualityId);
@@ -1597,10 +1624,17 @@ export function VideoStage({
       ) {
         return;
       }
+      revealControlsTemporarily();
       if (e.key === 'f' || e.key === 'F') {
         if (!allowFullscreen) return;
         e.preventDefault();
         toggleFullscreen();
+      } else if (e.key === 't' || e.key === 'T') {
+        e.preventDefault();
+        toggleTheaterMode();
+      } else if (e.key === 'Escape' && isTheaterMode) {
+        e.preventDefault();
+        setIsTheaterMode(false);
       } else if (e.key === 'm' || e.key === 'M') {
         if (!allowVolumeControl) return;
         e.preventDefault();
@@ -1621,7 +1655,18 @@ export function VideoStage({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [toggleFullscreen, toggleMute, togglePlay, onPrevChannel, onNextChannel, allowFullscreen, allowVolumeControl]);
+  }, [
+    toggleFullscreen,
+    toggleTheaterMode,
+    isTheaterMode,
+    toggleMute,
+    togglePlay,
+    onPrevChannel,
+    onNextChannel,
+    allowFullscreen,
+    allowVolumeControl,
+    revealControlsTemporarily,
+  ]);
 
   const liveBadge = useMemo(() => {
     if (liveResolutionHeight > 0) {
@@ -1631,30 +1676,46 @@ export function VideoStage({
     return '';
   }, [liveResolutionHeight, activeSource?.qualityTag]);
 
-  const showControlsNow = autoHideSec === 0 || controlsVisible || !isPlaying;
+  const showControlsNow =
+    !channel || theaterHideSec === 0 || controlsVisible || (!isImmersive && !isPlaying);
 
   return (
     <section
       ref={stageShellRef}
       id="broadcast-stage"
+      data-theater-mode={isTheaterMode ? 'true' : 'false'}
       onPointerMove={revealControlsTemporarily}
       onPointerDown={revealControlsTemporarily}
+      onTouchStart={revealControlsTemporarily}
       className={`overflow-hidden ${template.stageBg} border-y sm:border ${template.borderClass} ${
-        isFullscreen ? 'flex h-screen w-screen flex-col' : 'sm:rounded-lg'
+        isFullscreen
+          ? 'relative flex h-screen w-screen flex-col border-0 bg-black'
+          : isTheaterMode
+            ? 'fixed inset-0 z-50 flex h-screen w-screen flex-col border-0 bg-black'
+            : 'sm:rounded-lg'
       }`}
     >
-      {/* Flat Top Control Strip: Back + Channel Title + Quick Tools */}
-      {showTopBar && (
-      <div className={`flex flex-wrap items-center justify-between gap-2 ${template.surfaceBg} px-3 py-2 border-b ${template.borderClass}`}>
+      {/* Clean Stage Header: Overlaid with Auto-Hide in Immersive Theater/Fullscreen Mode */}
+      {(showTopBar || isTheaterMode) && (
+      <div
+        data-stage-header="true"
+        className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 transition-opacity duration-300 ${
+          isImmersive
+            ? `absolute inset-x-0 top-0 z-40 bg-gradient-to-b from-black/90 via-black/60 to-transparent px-4 py-3 ${
+                showControlsNow ? 'opacity-100' : 'opacity-0 pointer-events-none'
+              }`
+            : `${template.surfaceBg} border-b ${template.borderClass}`
+        }`}
+      >
         <div className="flex min-w-0 items-center gap-2">
           {onBackToHome && (
             <button
               type="button"
               onClick={onBackToHome}
               aria-label="العودة للرئيسية"
-              className="flex h-9 shrink-0 items-center gap-1.5 rounded-md border border-white/[0.08] bg-[#161922] px-3 text-xs font-medium text-slate-100 hover:bg-[#1E222E] transition-colors"
+              className="flex h-9 lg:h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/[0.08] bg-[#151923] px-3 text-xs font-medium text-slate-100 hover:bg-[#1E2432] transition-colors"
             >
-              <ArrowRight className="h-3.5 w-3.5" />
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" />
               <span className="hidden sm:inline">الرئيسية</span>
             </button>
           )}
@@ -1664,159 +1725,171 @@ export function VideoStage({
             disabled={!channel}
             aria-label="تحديث السيرفرات"
             title="تحديث السيرفرات من المصدر"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-white/[0.08] bg-[#161922] text-slate-200 hover:bg-[#1E222E] hover:text-white disabled:opacity-40 transition-colors"
+            className="flex h-9 w-9 lg:h-10 lg:w-10 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[#151923] text-slate-200 hover:bg-[#1E2432] hover:text-white disabled:opacity-40 transition-colors"
           >
             <RefreshCw
-              className={`h-3.5 w-3.5 ${loadingStreams ? `animate-spin ${accent.text}` : ''}`}
+              className={`h-3.5 w-3.5 ${loadingStreams ? 'animate-spin text-blue-400' : ''}`}
             />
           </button>
 
           {channel && (
             <div className="flex items-center gap-2 px-1 text-xs min-w-0">
-              <span className="max-w-[200px] sm:max-w-[300px] truncate font-display text-sm font-bold text-white">
+              <span className="max-w-[170px] sm:max-w-[300px] truncate font-display text-sm font-bold text-white">
                 {channel.name}
               </span>
-              <span className="text-slate-600 hidden sm:inline" aria-hidden="true">·</span>
-              <span className="text-[11px] text-slate-400 font-mono-num hidden sm:inline">
-                {sources.length > 0 ? `${sources.length} سيرفر` : 'جارٍ الفحص'}
-              </span>
+              {liveBadge && (
+                <span className="rounded bg-blue-600/20 px-1.5 py-0.5 font-mono-num text-[10px] font-semibold text-blue-300 shrink-0">
+                  {liveBadge}
+                </span>
+              )}
             </div>
           )}
         </div>
 
-        {/* Left Side (RTL) / Second Row on Mobile: Active Channel Title, Resolution & Actions */}
-        <div className="flex w-full items-center justify-between gap-2 lg:w-auto lg:justify-end shrink-0 border-t border-white/6 pt-1.5 lg:border-t-0 lg:pt-0">
-          {channel ? (
-            <div className="flex items-center gap-2 px-1 text-xs min-w-0">
-              <span className="max-w-[180px] truncate font-bold text-white">
-                {channel.name}
-              </span>
-              {liveBadge && (
-                <>
-                  <span className="text-slate-500" aria-hidden="true">·</span>
-                  <span className="font-mono-num font-bold text-amber-400 shrink-0">{liveBadge}</span>
-                </>
-              )}
-            </div>
-          ) : (
-            <div className="lg:hidden" />
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onPrevChannel && (
+            <button
+              type="button"
+              onClick={onPrevChannel}
+              disabled={!hasPrevChannel}
+              aria-label="القناة السابقة"
+              className="hidden sm:flex h-9 w-9 lg:h-10 lg:w-10 items-center justify-center rounded-lg bg-[#151923] border border-white/[0.08] text-slate-200 hover:bg-[#1E2432] disabled:opacity-30"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
           )}
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            {onPrevChannel && (
-              <button
-                type="button"
-                onClick={onPrevChannel}
-                disabled={!hasPrevChannel}
-                aria-label="القناة السابقة"
-                className="hidden sm:flex h-9 w-9 lg:h-10 lg:w-10 items-center justify-center rounded-xl bg-white/6 text-slate-200 hover:bg-white/15 disabled:opacity-30"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </button>
-            )}
+          {onNextChannel && (
+            <button
+              type="button"
+              onClick={onNextChannel}
+              disabled={!hasNextChannel}
+              aria-label="القناة التالية"
+              className="hidden sm:flex h-9 w-9 lg:h-10 lg:w-10 items-center justify-center rounded-lg bg-[#151923] border border-white/[0.08] text-slate-200 hover:bg-[#1E2432] disabled:opacity-30"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+          )}
 
-            {onNextChannel && (
-              <button
-                type="button"
-                onClick={onNextChannel}
-                disabled={!hasNextChannel}
-                aria-label="القناة التالية"
-                className="hidden sm:flex h-9 w-9 lg:h-10 lg:w-10 items-center justify-center rounded-xl bg-white/6 text-slate-200 hover:bg-white/15 disabled:opacity-30"
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-            )}
+          {channel && (
+            <button
+              type="button"
+              onClick={() => onToggleFavorite(channel.id)}
+              aria-label={isFavorite ? 'إزالة من المفضلة' : 'إضافة للمفضلة'}
+              className={`flex h-9 w-9 lg:h-10 lg:w-10 items-center justify-center rounded-lg border transition-colors ${
+                isFavorite
+                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-400'
+                  : 'border-white/[0.08] bg-[#151923] text-slate-300 hover:bg-[#1E2432] hover:text-white'
+              }`}
+            >
+              <Star className={`h-4 w-4 ${isFavorite ? 'fill-amber-400' : ''}`} />
+            </button>
+          )}
 
-            {channel && (
-              <button
-                type="button"
-                onClick={() => onToggleFavorite(channel.id)}
-                aria-label={isFavorite ? 'إزالة من المفضلة' : 'إضافة للمفضلة'}
-                className={`flex h-9 w-9 lg:h-10 lg:w-10 items-center justify-center rounded-xl transition-colors ${
-                  isFavorite
-                    ? 'bg-amber-500/20 text-amber-400'
-                    : 'bg-white/6 text-slate-300 hover:bg-white/15 hover:text-white'
-                }`}
-              >
-                <Star className={`h-4 w-4 ${isFavorite ? 'fill-amber-400' : ''}`} />
-              </button>
-            )}
+          {showEngineBar && !isImmersive && channel && activeSource && (
+            <button
+              type="button"
+              onClick={() => setShowQuickOptions((v) => !v)}
+              aria-expanded={showQuickOptions}
+              aria-label="إعدادات المشغل والجودة"
+              title="المشغل والجودة"
+              className={`flex h-9 w-9 lg:h-10 lg:w-10 items-center justify-center rounded-lg border transition-colors ${
+                showQuickOptions
+                  ? 'border-blue-500 bg-blue-600/20 text-blue-300'
+                  : 'border-white/[0.08] bg-[#151923] text-slate-200 hover:bg-[#1E2432] hover:text-white'
+              }`}
+            >
+              <SlidersHorizontal className="h-4 w-4" />
+            </button>
+          )}
 
-            {allowFitToggle && (
-              <button
-                type="button"
-                onClick={cycleVideoFit}
-                aria-label={
-                  videoFit === 'contain'
-                    ? 'عرض قياسي'
-                    : videoFit === 'cover'
-                      ? 'ملء الإطار'
-                      : 'تمدد كامل'
-                }
-                title={
-                  videoFit === 'contain'
-                    ? 'تغيير إلى ملء الإطار'
-                    : videoFit === 'cover'
-                      ? 'تغيير إلى تمدد كامل'
-                      : 'تغيير إلى عرض قياسي'
-                }
-                className={`flex h-9 w-9 lg:h-10 lg:w-10 items-center justify-center rounded-xl transition-colors ${
-                  videoFit !== 'contain'
-                    ? 'bg-violet-500/25 text-violet-300'
-                    : 'bg-white/6 text-slate-200 hover:bg-white/15 hover:text-white'
-                }`}
-              >
-                <Scaling className="h-4 w-4" />
-              </button>
-            )}
+          {allowFitToggle && (
+            <button
+              type="button"
+              onClick={cycleVideoFit}
+              aria-label={
+                videoFit === 'contain'
+                  ? 'عرض قياسي'
+                  : videoFit === 'cover'
+                    ? 'ملء الإطار'
+                    : 'تمدد كامل'
+              }
+              title={
+                videoFit === 'contain'
+                  ? 'تغيير إلى ملء الإطار'
+                  : videoFit === 'cover'
+                    ? 'تغيير إلى تمدد كامل'
+                    : 'تغيير إلى عرض قياسي'
+              }
+              className={`hidden sm:flex h-9 w-9 lg:h-10 lg:w-10 items-center justify-center rounded-lg border transition-colors ${
+                videoFit !== 'contain'
+                  ? 'border-blue-500 bg-blue-600/20 text-blue-300'
+                  : 'border-white/[0.08] bg-[#151923] text-slate-200 hover:bg-[#1E2432] hover:text-white'
+              }`}
+            >
+              <Scaling className="h-4 w-4" />
+            </button>
+          )}
 
-            {allowFullscreen && (
-              <button
-                type="button"
-                onClick={toggleFullscreen}
-                aria-label={isFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
-                className="flex h-9 w-9 lg:h-10 lg:w-10 items-center justify-center rounded-xl bg-white/6 text-slate-200 hover:bg-white/15 hover:text-white"
-              >
-                {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
-              </button>
-            )}
-          </div>
+          {/* Immersive Fullscreen Theater Mode Button directly inside Video Stage Header */}
+          <button
+            type="button"
+            data-theater-toggle="true"
+            onClick={toggleTheaterMode}
+            aria-pressed={isTheaterMode}
+            aria-label={isTheaterMode ? 'إنهاء وضع المسرح الغامر' : 'وضع المسرح الغامر'}
+            title={isTheaterMode ? 'إنهاء وضع المسرح (T / Esc)' : 'وضع المسرح الغامر بملء الشاشة (T)'}
+            className={`flex h-9 lg:h-10 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 sm:px-3 text-xs font-semibold transition-colors ${
+              isTheaterMode
+                ? 'bg-blue-600 text-white hover:bg-blue-500'
+                : 'border border-white/[0.08] bg-[#151923] text-slate-100 hover:bg-[#1E2432]'
+            }`}
+          >
+            <MonitorPlay className="h-4 w-4 shrink-0" />
+            <span className="hidden sm:inline">{isTheaterMode ? 'إنهاء المسرح' : 'وضع المسرح'}</span>
+          </button>
+
+          {allowFullscreen && (
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              aria-label={isFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
+              className="flex h-9 w-9 lg:h-10 lg:w-10 items-center justify-center rounded-lg border border-white/[0.08] bg-[#151923] text-slate-200 hover:bg-[#1E2432] hover:text-white"
+            >
+              {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
+            </button>
+          )}
         </div>
       </div>
       )}
 
-      {/* Player Engine & Main Source Official Player Bar */}
-      {showEngineBar && channel && activeSource && (
-        <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0D0F14] px-3 py-2 border-b border-white/[0.08]">
+      {/* Optional Compact Compatibility & Quality Drawer (hidden by default for clean watching) */}
+      {showEngineBar && showQuickOptions && !isImmersive && channel && activeSource && (
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0D1016] px-3 py-2 border-b border-white/[0.08]">
           <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto py-0.5 scrollbar-none">
-            <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-slate-400">
-              <Cpu className="h-3.5 w-3.5 text-blue-400" />
-              <span>المشغلات ({compatibleEngines.length}):</span>
-            </span>
-
             <button
               type="button"
               onClick={() => handleSelectEngine('auto')}
-              className={`shrink-0 whitespace-nowrap rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+              className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                 preferredEngine === 'auto'
                   ? 'bg-blue-600 text-white'
-                  : 'border border-white/[0.08] bg-[#161922] text-slate-300 hover:bg-[#1E222E] hover:text-white'
+                  : 'border border-white/[0.08] bg-[#151923] text-slate-300 hover:bg-[#1E2432] hover:text-white'
               }`}
             >
-              تلقائي ({ENGINE_LABELS[activeEngine]})
+              تلقائي سريع ({ENGINE_LABELS[activeEngine]})
             </button>
 
             {effectiveOfficialPlayerUrl && (
               <button
                 type="button"
                 onClick={() => handleSelectEngine('webplayer')}
-                className={`shrink-0 whitespace-nowrap rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                   activeEngine === 'webplayer'
                     ? 'bg-emerald-600 text-white'
-                    : 'border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
+                    : 'border border-white/[0.08] bg-[#151923] text-slate-300 hover:bg-[#1E2432] hover:text-white'
                 }`}
               >
-                المشغل الرئيسي من المصدر
+                مشغل المصدر
               </button>
             )}
 
@@ -1825,76 +1898,53 @@ export function VideoStage({
               .map((eng) => {
                 const isManuallySelected = preferredEngine === eng;
                 const isRunning = activeEngine === eng;
-                const measuredMs = activeSource?.url
-                  ? engineBenchmarker.getEstimatedMs(activeSource.url, eng)
-                  : null;
-                const estMs = measuredMs ?? activeSource?.engineLatencyEstimates?.[eng] ?? null;
                 return (
                   <button
                     key={eng}
                     type="button"
                     onClick={() => handleSelectEngine(eng)}
-                    className={`shrink-0 whitespace-nowrap rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors inline-flex items-center gap-1.5 ${
+                    className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                       isManuallySelected
                         ? 'bg-blue-600 text-white'
                         : isRunning
                           ? 'border border-blue-500/50 bg-blue-500/15 text-blue-200'
-                          : 'border border-white/[0.08] bg-[#161922] text-slate-300 hover:bg-[#1E222E] hover:text-white'
+                          : 'border border-white/[0.08] bg-[#151923] text-slate-300 hover:bg-[#1E2432] hover:text-white'
                     }`}
                   >
-                    <span>{ENGINE_LABELS[eng]}</span>
-                    {estMs !== null && (
-                      <span className="font-mono-num text-[10px] opacity-80">{estMs}ms</span>
-                    )}
+                    {ENGINE_LABELS[eng]}
                   </button>
                 );
               })}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {smartAbrEnabled && (
-              <span
-                title={abrNotice || 'ميزة خفض ورفع الجودة تلقائياً لتجنب التقطّع'}
-                className={`hidden sm:inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-bold ${
-                  adaptiveCapHeight > 0
-                    ? 'border-amber-400/40 bg-amber-500/15 text-amber-300'
-                    : 'border-emerald-400/30 bg-emerald-500/10 text-emerald-300'
-                }`}
+          {qualities.length > 0 && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <label className="sr-only" htmlFor="stage-quality-select">
+                الجودة
+              </label>
+              <select
+                id="stage-quality-select"
+                value={selectedQuality}
+                onChange={(e) => handleQualityChange(Number.parseInt(e.target.value, 10))}
+                aria-label="الجودة"
+                className="cursor-pointer rounded-lg border border-white/[0.12] bg-[#151923] px-2.5 py-1.5 text-xs font-medium text-white focus:border-blue-500 focus:outline-none"
               >
-                <Wifi className="h-3 w-3" />
-                <span>{adaptiveCapHeight > 0 ? `تكيّف ${adaptiveCapHeight}p` : 'ABR ذكي'}</span>
-              </span>
-            )}
-            {qualities.length > 0 && (
-              <div className="flex items-center gap-1.5">
-                <SlidersHorizontal className={`h-3.5 w-3.5 ${accent.text}`} />
-                <label className="sr-only" htmlFor="stage-quality-select">
-                  الجودة
-                </label>
-                <select
-                  id="stage-quality-select"
-                  value={selectedQuality}
-                  onChange={(e) => handleQualityChange(Number.parseInt(e.target.value, 10))}
-                  aria-label="الجودة"
-                  className="cursor-pointer rounded-lg border border-white/12 bg-[#161829] px-2.5 py-1.5 text-[11px] font-semibold font-mono-num text-white focus:border-violet-400 focus:outline-none"
-                >
-                  <option value={-1}>تلقائي ذكي (تصاعد من الضعيف إلى HD/4K)</option>
-                  {qualities.map((q) => (
-                    <option key={q.id} value={q.id}>
-                      {q.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
+                <option value={-1}>جودة تلقائية</option>
+                {qualities.map((q) => (
+                  <option key={q.id} value={q.id}>
+                    {q.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
       )}
 
-      {/* Cinema Broadcast Viewport */}
+      {/* Clean Broadcast Viewport */}
       <div
         className={`relative w-full overflow-hidden bg-black ${
-          isFullscreen ? 'flex-1 min-h-0' : 'aspect-video'
+          isImmersive ? 'flex-1 min-h-0' : 'aspect-video'
         }`}
       >
         {(!channel || isRadioOrAudio || isFatalError) && !backdropFailed && (
@@ -1903,7 +1953,7 @@ export function VideoStage({
             alt=""
             referrerPolicy="no-referrer"
             onError={() => setBackdropFailed(true)}
-            className="absolute inset-0 h-full w-full object-cover opacity-35"
+            className="absolute inset-0 h-full w-full object-cover opacity-30"
           />
         )}
 
@@ -1973,14 +2023,21 @@ export function VideoStage({
           />
         )}
 
-        {/* Persistent Site Watermark Logo Overlay (Unified across ALL engines + Fullscreen + Timer + Free Scale 0.35-3.2 + Glass/Transparent) */}
-        {(siteConfig?.watermarkEnabled ?? false) && !watermarkFailed && (() => {
+        {/* Clean Crisp Site Watermark Overlay (Zero blur, zero heavy shadow) */}
+        {(siteConfig?.watermarkEnabled ?? true) && !watermarkFailed && (() => {
           const isCustomPos = siteConfig?.watermarkPosition === 'custom';
+          const wmPos = siteConfig?.watermarkPosition || 'top-right';
           const wmScale = Math.max(0.35, Math.min(3.2, siteConfig?.watermarkScale ?? 1));
           const wmOpacity = wmScheduledVisible ? (siteConfig?.watermarkOpacity ?? 0.9) : 0;
-          const useGlassBox = siteConfig?.watermarkGlassBox ?? true;
+          const useBox = siteConfig?.watermarkGlassBox ?? true;
           const wmTransition = siteConfig?.watermarkTransition || 'fade';
           const baseTransform = isCustomPos ? 'translate(-50%, -50%) ' : '';
+          const posClass =
+            isImmersive && showControlsNow && (wmPos === 'top-right' || wmPos === 'top-left')
+              ? wmPos === 'top-left'
+                ? 'top-16 left-3 sm:top-[4.5rem] sm:left-4'
+                : 'top-16 right-3 sm:top-[4.5rem] sm:right-4'
+              : getWatermarkPositionClass(wmPos);
           return (
             <div
               data-player-watermark="true"
@@ -1989,9 +2046,7 @@ export function VideoStage({
               style={{
                 opacity: wmOpacity,
                 transform: `${baseTransform}scale(${wmScale})`,
-                transformOrigin: getWatermarkTransformOrigin(
-                  siteConfig?.watermarkPosition || 'top-right'
-                ),
+                transformOrigin: getWatermarkTransformOrigin(wmPos),
                 ...(isCustomPos
                   ? {
                       left: `${Math.max(4, Math.min(96, siteConfig?.watermarkX ?? 93))}%`,
@@ -2001,15 +2056,13 @@ export function VideoStage({
               }}
               className={`pointer-events-none select-none absolute z-40 wm-transition-base wm-transition-${wmTransition} ${
                 wmScheduledVisible ? 'wm-shown' : 'wm-hidden'
-              } ${getWatermarkPositionClass(siteConfig?.watermarkPosition || 'top-right')}`}
+              } ${posClass}`}
             >
               <div
-                className={`relative flex items-center gap-2 p-1 sm:p-1.5 wm-anim-${
-                  siteConfig?.watermarkAnimation || 'shine'
-                } ${
-                  useGlassBox
-                    ? 'rounded-xl bg-black/38 backdrop-blur-[3px] border border-white/15 shadow-lg shadow-black/50'
-                    : 'rounded-xl bg-transparent drop-shadow-[0_4px_12px_rgba(0,0,0,0.85)]'
+                className={`relative flex items-center gap-2 p-1 sm:p-1.5 ${
+                  useBox
+                    ? 'rounded-lg bg-[#0B0D12]/80 border border-white/[0.12]'
+                    : 'rounded-lg bg-transparent'
                 }`}
               >
                 <img
@@ -2019,12 +2072,12 @@ export function VideoStage({
                   onError={() => setWatermarkFailed(true)}
                   className={`${getWatermarkSizeClass(
                     siteConfig?.watermarkSize || 'md'
-                  )} ${useGlassBox ? 'rounded-lg' : ''} object-contain shrink-0`}
+                  )} ${useBox ? 'rounded' : ''} object-contain shrink-0`}
                 />
                 {(siteConfig?.watermarkShowLabel ?? true) && (
                   <span
                     dir="ltr"
-                    className="hidden sm:inline font-display text-[11px] font-extrabold tracking-wide text-white/95 pl-1 drop-shadow whitespace-nowrap"
+                    className="hidden sm:inline font-display text-[11px] font-bold tracking-wide text-white pl-1 whitespace-nowrap"
                   >
                     {siteConfig?.siteBrandTag || 'MEMI'}
                   </span>
@@ -2034,7 +2087,7 @@ export function VideoStage({
           );
         })()}
 
-        {/* Broadcast Player Text Overlay + Multi-Cue Timed Messages (Unified across ALL engines + Fullscreen) */}
+        {/* Clean Crisp Broadcast Player Text Overlay */}
         {siteConfig?.overlayTextEnabled && overlayTextState.text && (() => {
           const textPos = siteConfig.overlayTextPosition || 'bottom-bar';
           const textStyle = siteConfig.overlayTextStyle || 'badge';
@@ -2042,21 +2095,21 @@ export function VideoStage({
           const textTrans = siteConfig.overlayTextTransition || 'slide';
           const textDir = siteConfig.overlayTextDirection === 'ltr' ? 'ltr' : 'rtl';
           const fontSize = Math.max(10, Math.min(44, siteConfig.overlayTextSize ?? 15));
-          const bgOpacity = Math.max(0, Math.min(1, siteConfig.overlayTextBgOpacity ?? 0.72));
+          const bgOpacity = Math.max(0, Math.min(1, siteConfig.overlayTextBgOpacity ?? 0.85));
           const fgOpacity = Math.max(0.15, Math.min(1, siteConfig.overlayTextOpacity ?? 0.96));
           const speedSec = Math.max(6, Math.min(60, siteConfig.overlayTextSpeedSec ?? 18));
           const isMarquee = textAnim === 'marquee' || textAnim === 'marquee-ltr';
           const isCustomPos = textPos === 'custom';
           const boxStyleClass =
             textStyle === 'ticker'
-              ? 'w-full rounded-lg border-y border-white/15 px-3 py-1.5 backdrop-blur-sm overflow-hidden'
+              ? 'w-full rounded-lg border-y border-white/[0.12] px-3 py-1.5 overflow-hidden'
               : textStyle === 'lower-third'
-                ? `rounded-xl ${textDir === 'rtl' ? 'border-r-4' : 'border-l-4'} ${accent.border} px-4 py-2 backdrop-blur-md shadow-xl shadow-black/50`
+                ? `rounded-lg ${textDir === 'rtl' ? 'border-r-4' : 'border-l-4'} border-blue-500 px-4 py-2`
                 : textStyle === 'banner'
-                  ? 'w-full rounded-xl border border-white/15 px-4 py-2 backdrop-blur-md text-center shadow-xl shadow-black/50'
+                  ? 'w-full rounded-lg border border-white/[0.12] px-4 py-2 text-center'
                   : textStyle === 'floating'
-                    ? 'px-3 py-1 drop-shadow-[0_3px_10px_rgba(0,0,0,0.9)]'
-                    : 'rounded-xl border border-white/15 px-3.5 py-1.5 backdrop-blur-sm shadow-lg shadow-black/50 overflow-hidden';
+                    ? 'px-3 py-1'
+                    : 'rounded-lg border border-white/[0.12] px-3.5 py-1.5 overflow-hidden';
 
           return (
             <div
@@ -2084,7 +2137,7 @@ export function VideoStage({
                     textStyle === 'floating' ? 'transparent' : hexToRgba(siteConfig.overlayTextBgColor, bgOpacity),
                   color: siteConfig.overlayTextColor || '#ffffff',
                   fontSize: `${fontSize}px`,
-                  fontWeight: siteConfig.overlayTextBold ?? true ? 800 : 500,
+                  fontWeight: siteConfig.overlayTextBold ?? true ? 700 : 500,
                   ['--marquee-speed' as string]: `${speedSec}s`,
                 }}
                 className={`${boxStyleClass} ${isMarquee ? 'overflow-hidden' : ''}`}
@@ -2101,21 +2154,10 @@ export function VideoStage({
           );
         })()}
 
-        {/* Adaptive Quality Toast Notice (compact, non-blocking) */}
-        {abrNotice && smartAbrEnabled && channel && (
-          <div
-            className={`pointer-events-none absolute top-3 z-40 max-w-[60%] rounded-lg bg-black/65 border border-amber-400/30 px-2.5 py-1 text-[10px] sm:text-xs font-semibold text-amber-200 backdrop-blur-sm ${
-              siteConfig?.watermarkPosition === 'top-left' ? 'right-3' : 'left-3'
-            }`}
-          >
-            {abrNotice}
-          </div>
-        )}
-
         {/* Radio Visual Stage */}
         {channel && isRadioOrAudio && !useIframeSurface && (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center p-6 text-center bg-gradient-to-t from-black/85 via-black/45 to-black/55">
-            <div className="mb-3 flex h-20 w-20 items-center justify-center rounded-2xl bg-[#141524]/90 border border-white/10">
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center p-6 text-center bg-gradient-to-t from-black/90 via-black/55 to-black/65">
+            <div className="mb-3 flex h-20 w-20 items-center justify-center rounded-2xl bg-[#12151C] border border-white/[0.1]">
               {channel.logoUrl && !logoFailed ? (
                 <img
                   src={channel.logoUrl}
@@ -2125,13 +2167,13 @@ export function VideoStage({
                   className="h-14 w-14 object-contain"
                 />
               ) : (
-                <Radio className="h-9 w-9 text-violet-400" />
+                <Radio className="h-9 w-9 text-blue-400" />
               )}
             </div>
             <h2 className="font-display text-lg font-bold text-white sm:text-2xl">
               {channel.name}
             </h2>
-            <p className="mt-1 text-xs sm:text-sm text-violet-300">
+            <p className="mt-1 text-xs sm:text-sm text-blue-300">
               {isPlaying ? 'البث الإذاعي يعمل الآن' : 'اضغط تشغيل للاستماع'}
             </p>
           </div>
@@ -2139,38 +2181,38 @@ export function VideoStage({
 
         {/* Empty Standby */}
         {!channel && (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center p-6 text-center bg-black/45">
-            <Tv className="mb-3 h-10 w-10 text-violet-400" />
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center p-6 text-center bg-black/50">
+            <Tv className="mb-3 h-10 w-10 text-blue-400" />
             <h2 className="font-display text-lg font-bold text-white sm:text-xl">
               اختر قناة للمشاهدة
             </h2>
           </div>
         )}
 
-        {/* Buffering Indicator */}
+        {/* Simple Buffering Indicator */}
         {channel &&
           (loadingStreams || (isBuffering && !useClapprEngine && !useWebPlayerEngine)) &&
           !useEmbedEngine &&
           !isFatalError && (
-            <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black/45">
-              <div className="flex items-center gap-2 rounded-xl bg-[#0D0E17]/95 border border-white/10 px-4 py-2 text-xs font-semibold text-white">
-                <RefreshCw className="h-4 w-4 animate-spin text-violet-400" />
-                <span>جارٍ تحميل البث بأعلى دقة...</span>
+            <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black/50">
+              <div className="flex items-center gap-2 rounded-xl bg-[#0B0D12] border border-white/[0.1] px-4 py-2 text-xs font-medium text-white">
+                <RefreshCw className="h-4 w-4 animate-spin text-blue-400" />
+                <span>جارٍ تشغيل البث...</span>
               </div>
             </div>
           )}
 
-        {/* Clean Recovery / Error Alert */}
+        {/* Clean Recovery Alert */}
         {streamError && (
           <div
             className={`${
               isFatalError
-                ? 'absolute inset-0 z-30 flex items-center justify-center bg-black/75 p-4'
+                ? 'absolute inset-0 z-30 flex items-center justify-center bg-black/80 p-4'
                 : 'absolute inset-x-3 top-3 z-30'
             }`}
           >
             <div
-              className={`flex items-center justify-between gap-3 rounded-xl bg-[#11121F]/95 border border-white/15 px-4 py-3 text-xs text-slate-100 ${
+              className={`flex items-center justify-between gap-3 rounded-xl bg-[#12151C] border border-white/[0.12] px-4 py-3 text-xs text-slate-100 ${
                 isFatalError ? 'max-w-md w-full flex-col text-center py-6 gap-4' : ''
               }`}
             >
@@ -2187,15 +2229,15 @@ export function VideoStage({
                   <button
                     type="button"
                     onClick={() => handleSelectEngine('webplayer')}
-                    className="rounded-lg border border-white/15 bg-white/8 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/15"
+                    className="rounded-lg border border-white/[0.12] bg-[#1A1F2B] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#23293A]"
                   >
-                    تشغيل بمشغل الويب
+                    مشغل المصدر
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => setReloadNonce((n) => n + 1)}
-                  className="rounded-lg bg-violet-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-violet-500"
+                  className="rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-500"
                 >
                   إعادة المحاولة
                 </button>
@@ -2204,10 +2246,10 @@ export function VideoStage({
           </div>
         )}
 
-        {/* Native Video Bottom Controls (with Auto-Hide + Admin Control Flags) */}
+        {/* Native Video Bottom Controls */}
         {showBottomControls && channel && !useIframeSurface && !isFatalError && (
           <div
-            className={`absolute inset-x-0 bottom-0 z-30 flex items-center justify-between gap-2 bg-gradient-to-t from-black/95 via-black/60 to-transparent px-3 pb-2.5 pt-8 sm:px-4 transition-opacity duration-300 ${
+            className={`absolute inset-x-0 bottom-0 z-30 flex items-center justify-between gap-2 bg-gradient-to-t from-black/95 via-black/65 to-transparent px-3 pb-2.5 pt-8 sm:px-4 transition-opacity duration-300 ${
               showControlsNow ? 'opacity-100' : 'opacity-0 pointer-events-none'
             }`}
           >
@@ -2216,12 +2258,12 @@ export function VideoStage({
                 type="button"
                 onClick={togglePlay}
                 aria-label={isPlaying ? 'إيقاف' : 'تشغيل'}
-                className={`flex h-10 w-10 items-center justify-center rounded-xl ${accent.solidBg} text-white ${accent.solidHover} transition-colors`}
+                className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-600 text-white hover:bg-blue-500 transition-colors"
               >
                 {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
               </button>
 
-              <span className="hidden sm:inline-flex items-center gap-1.5 px-2 text-xs font-bold text-white">
+              <span className="hidden sm:inline-flex items-center gap-1.5 px-2 text-xs font-semibold text-white">
                 <span className="h-2 w-2 rounded-full bg-rose-500" aria-hidden="true" />
                 <span>مباشر</span>
               </span>
@@ -2253,7 +2295,7 @@ export function VideoStage({
                       setIsMuted(v === 0);
                     }}
                     aria-label="الصوت"
-                    className="hidden w-20 accent-violet-400 sm:block"
+                    className="hidden w-20 accent-blue-500 sm:block"
                   />
                 </>
               )}
@@ -2262,18 +2304,18 @@ export function VideoStage({
             <div className="flex items-center gap-1.5">
               {qualities.length > 1 && (
                 <label className="flex h-10 items-center gap-1.5 rounded-xl bg-white/10 px-2.5 text-xs text-white">
-                  <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-violet-400" />
+                  <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-blue-400" />
                   <select
                     value={selectedQuality}
                     onChange={(e) => handleQualityChange(Number.parseInt(e.target.value, 10))}
                     aria-label="الجودة"
                     className="cursor-pointer bg-transparent text-xs font-mono-num text-white focus:outline-none"
                   >
-                    <option value={-1} className="bg-[#121321] text-white">
-                      أعلى دقة
+                    <option value={-1} className="bg-[#12151C] text-white">
+                      تلقائي
                     </option>
                     {qualities.map((q) => (
-                      <option key={q.id} value={q.id} className="bg-[#121321] text-white">
+                      <option key={q.id} value={q.id} className="bg-[#12151C] text-white">
                         {q.label}
                       </option>
                     ))}
@@ -2319,11 +2361,11 @@ export function VideoStage({
           </div>
         )}
 
-        {/* Unified Floating Control Strip for Iframe/Embed/Clappr Engines (everywhere & fullscreen) */}
+        {/* Unified Floating Control Strip for Iframe/Embed/Clappr Engines */}
         {showBottomControls && channel && useIframeSurface && !isFatalError && (
           <div
             data-unified-controls="true"
-            className={`absolute bottom-2.5 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 rounded-2xl border border-white/15 bg-black/70 px-2 py-1.5 backdrop-blur-md shadow-xl transition-opacity duration-300 ${
+            className={`absolute bottom-2.5 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 rounded-xl border border-white/[0.12] bg-[#0B0D12]/90 px-2 py-1.5 transition-opacity duration-300 ${
               showControlsNow ? 'opacity-100' : 'opacity-0 pointer-events-none'
             }`}
           >
@@ -2333,7 +2375,7 @@ export function VideoStage({
                 onClick={onPrevChannel}
                 disabled={!hasPrevChannel}
                 aria-label="القناة السابقة"
-                className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20 disabled:opacity-30"
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white hover:bg-white/20 disabled:opacity-30"
               >
                 <ChevronRight className="h-4 w-4" />
               </button>
@@ -2343,7 +2385,7 @@ export function VideoStage({
                 type="button"
                 onClick={toggleMute}
                 aria-label={isMuted ? 'إلغاء الكتم' : 'كتم'}
-                className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20"
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white hover:bg-white/20"
               >
                 {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
               </button>
@@ -2353,7 +2395,7 @@ export function VideoStage({
                 type="button"
                 onClick={cycleVideoFit}
                 aria-label="تغيير أبعاد العرض"
-                className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20"
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white hover:bg-white/20"
               >
                 <Scaling className="h-4 w-4" />
               </button>
@@ -2362,7 +2404,7 @@ export function VideoStage({
               type="button"
               onClick={() => setReloadNonce((n) => n + 1)}
               aria-label="إعادة تحميل البث"
-              className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20"
+              className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white hover:bg-white/20"
             >
               <RefreshCw className="h-3.5 w-3.5" />
             </button>
@@ -2371,7 +2413,7 @@ export function VideoStage({
                 type="button"
                 onClick={toggleFullscreen}
                 aria-label={isFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
-                className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20"
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white hover:bg-white/20"
               >
                 {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
               </button>
@@ -2382,7 +2424,7 @@ export function VideoStage({
                 onClick={onNextChannel}
                 disabled={!hasNextChannel}
                 aria-label="القناة التالية"
-                className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20 disabled:opacity-30"
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white hover:bg-white/20 disabled:opacity-30"
               >
                 <ChevronLeft className="h-4 w-4" />
               </button>
@@ -2391,75 +2433,41 @@ export function VideoStage({
         )}
       </div>
 
-      {/* Integrated Flat Server Switcher Panel Inside the Player Shell */}
-      {channel && !isFullscreen && (
-        <div className="border-t border-white/[0.08] bg-[#111318] px-3 py-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <span className="text-xs font-semibold text-slate-200">
-              سيرفرات البث المتاحة
-            </span>
-            <span className="text-[11px] font-mono-num text-slate-400">
-              {loadingStreams
-                ? 'جارٍ التحديث...'
-                : `${sources.length} سيرفر · ${new Set(sources.map((s) => s.originHost).filter(Boolean)).size || sources.length} مستقل`}
-            </span>
-          </div>
-
+      {/* Simple Clutter-Free Numbered Server Switcher */}
+      {channel && !isImmersive && (
+        <div className="border-t border-white/[0.08] bg-[#10131A] px-3 py-2.5">
           {sources.length === 0 ? (
             <p className="text-xs text-slate-400 py-1">
-              {loadingStreams ? 'جارٍ جلب السيرفرات من المصدر الرئيسي...' : 'لا توجد سيرفرات إضافية حالياً.'}
+              {loadingStreams ? 'جارٍ تحضير سيرفرات البث...' : 'لا توجد سيرفرات إضافية حالياً.'}
             </p>
           ) : (
             <div className="flex items-center gap-2 overflow-x-auto pb-0.5 scrollbar-none">
+              <span className="shrink-0 text-xs font-semibold text-slate-400 pl-1">
+                السيرفرات:
+              </span>
               {sources.map((src, idx) => {
                 const selected = idx === activeSourceIndex;
                 const tag = getShortServerTag(src);
-                const enginesCount =
-                  (src.compatibleEngines && src.compatibleEngines.length) ||
-                  getCompatibleEngines(src, isRadioOrAudio).length;
-                const statusDot =
-                  src.status === 'verified' || src.probeHealthy
-                    ? 'bg-emerald-400'
-                    : src.status === 'embed'
-                      ? 'bg-blue-400'
-                      : 'bg-slate-500';
                 return (
                   <button
                     key={`${src.id}_${idx}`}
                     type="button"
                     data-server-btn="true"
-                    title={`${src.label}${src.originHost ? ` · ${src.originHost}` : ''} · ${enginesCount} مشغل`}
                     onClick={() => onSelectSource(idx)}
-                    className={`flex shrink-0 items-center gap-2 rounded-md border px-3 py-2 text-right transition-colors min-w-[128px] ${
+                    className={`flex shrink-0 items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
                       selected
-                        ? 'border-blue-500 bg-blue-600/20 text-white'
-                        : 'border-white/[0.08] bg-[#161922] text-slate-300 hover:border-white/[0.2] hover:bg-[#1E222E]'
+                        ? 'border-blue-500 bg-blue-600 text-white'
+                        : 'border-white/[0.08] bg-[#151923] text-slate-200 hover:border-white/[0.2] hover:bg-[#1E2432]'
                     }`}
                   >
+                    <span className="font-mono-num">سيرفر {idx + 1}</span>
                     <span
-                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded font-mono-num text-[11px] font-semibold ${
-                        selected ? 'bg-blue-600 text-white' : 'bg-[#0D0F14] text-slate-300'
+                      className={`rounded px-1.5 py-0.5 font-mono-num text-[10px] ${
+                        selected ? 'bg-white/20 text-white' : 'bg-white/[0.06] text-slate-400'
                       }`}
                     >
-                      {idx + 1}
+                      {tag}
                     </span>
-                    <div className="min-w-0 flex flex-col">
-                      <span className="truncate text-[11px] font-semibold leading-tight flex items-center gap-1">
-                        <span>{tag}</span>
-                        {src.isIndependentHost && (
-                          <span className="rounded bg-emerald-500/15 px-1 text-[9px] text-emerald-300">
-                            مستقل
-                          </span>
-                        )}
-                      </span>
-                      <span className="flex items-center gap-1 text-[10px] text-slate-400 font-mono-num leading-tight">
-                        <span className={`h-1.5 w-1.5 rounded-full ${statusDot}`} aria-hidden="true" />
-                        {typeof src.latencyMs === 'number' && src.latencyMs > 0
-                          ? `${src.latencyMs}ms`
-                          : src.format.toUpperCase()}
-                        <span>· {enginesCount} مشغل</span>
-                      </span>
-                    </div>
                   </button>
                 );
               })}
@@ -2468,12 +2476,12 @@ export function VideoStage({
         </div>
       )}
 
-      {/* Smart TV Horizontal Quick Channel Zap Dock */}
-      {showDock && dockChannels.length > 0 && onSelectChannel && (
-        <div className="border-t border-white/[0.08] bg-[#0D0F14] px-3 py-3">
+      {/* Clean Quick Channel Switcher Dock */}
+      {showDock && !isImmersive && dockChannels.length > 0 && onSelectChannel && (
+        <div className="border-t border-white/[0.08] bg-[#0B0D12] px-3 py-2.5">
           <div
             ref={dockScrollRef}
-            className="flex items-stretch gap-2.5 overflow-x-auto pb-0.5 scrollbar-none"
+            className="flex items-stretch gap-2 overflow-x-auto pb-0.5 scrollbar-none"
           >
             {dockChannels.slice(0, 40).map((ch) => {
               const selected = channel?.id === ch.id;
@@ -2484,19 +2492,19 @@ export function VideoStage({
                   type="button"
                   data-dock-card="true"
                   onClick={() => onSelectChannel(ch)}
-                  className={`flex w-28 sm:w-32 shrink-0 flex-col overflow-hidden rounded-xl border transition-all duration-150 text-center focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 focus-visible:scale-[1.03] ${
+                  className={`flex w-28 sm:w-32 shrink-0 flex-col overflow-hidden rounded-lg border transition-colors text-center focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                     selected
-                      ? 'border-violet-400 bg-violet-600/20 text-white ring-1 ring-violet-400/60 shadow-md shadow-violet-950/60'
-                      : 'border-white/8 bg-[#121320] text-slate-200 hover:border-white/25 hover:bg-[#191B2D]'
+                      ? 'border-blue-500 bg-blue-600/15 text-white'
+                      : 'border-white/[0.08] bg-[#12151C] text-slate-200 hover:border-white/[0.2] hover:bg-[#181C26]'
                   }`}
                 >
-                  <div className="flex h-14 w-full items-center justify-center bg-gradient-to-b from-white/[0.04] to-transparent p-2">
+                  <div className="flex h-12 w-full items-center justify-center bg-[#0C0E13] p-2">
                     <DockLogo ch={ch} />
                   </div>
                   <div className="px-2 py-1.5">
                     <span
-                      className={`block truncate text-[11px] font-bold ${
-                        selected ? 'text-violet-200' : 'text-slate-200'
+                      className={`block truncate text-[11px] font-semibold ${
+                        selected ? 'text-blue-200' : 'text-slate-200'
                       }`}
                     >
                       {ch.name}

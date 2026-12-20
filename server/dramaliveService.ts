@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { safeFetchStreamSnippet } from './proxy.ts';
 import { adminStore } from './adminStore.ts';
+import { upstreamConnectionManager, type UpstreamConnectionTelemetry } from './upstreamConnectionManager.ts';
 import type {
   BroadcastChannel,
   BroadcastKind,
@@ -24,6 +25,7 @@ const MAIN_BOOTSTRAP_URL = 'https://main.fastconnections.online/api/live/livedra
 const DEFAULT_LIVE_URL = 'https://li0.highperformanceconnect.shop/api/live/livedrama/v13.0.0/';
 const DEFAULT_REDIRECT_URL = 'https://re0.highperformanceconnect.shop/redirect/';
 const DEFAULT_FG_CODE = (process.env.DEFAULT_FG_CODE || '232425').trim() || '232425';
+const BOOTSTRAP_MIRRORS = [MAIN_BOOTSTRAP_URL, DEFAULT_LIVE_URL];
 
 const SETTINGS_TTL_MS = 5 * 60 * 1000;
 const TOPICS_TTL_MS = 45 * 1000;
@@ -116,7 +118,16 @@ function evpBytesToKey(password: Buffer, salt: Buffer): { key: Buffer; iv: Buffe
   };
 }
 
-function buildOfficialPlayerUrl(
+export interface UpstreamPlayersCatalog {
+  primaryWebPlayerUrl: string;
+  mirrorPlayerUrls: string[];
+  redirectPlayerUrl: string;
+  availableEngines: Array<{ id: string; name: string; origin: string; protocol: string }>;
+  updatedAt: string;
+  connection: UpstreamConnectionTelemetry;
+}
+
+export function buildOfficialPlayerUrl(
   source: StreamSource,
   webPlayerUrl: string,
   webPlayerSecret: string
@@ -730,7 +741,7 @@ async function resolveAndProbeSources(source: StreamSource): Promise<StreamSourc
 
             const verified = probedCandidates.filter((x): x is StreamSource => x !== null);
             if (verified.length > 0) {
-              return [verified[0]];
+              return verified;
             }
           }
         }
@@ -749,22 +760,21 @@ async function resolveAndProbeSources(source: StreamSource): Promise<StreamSourc
                 'Referer': `${embedOrigin}/`,
                 'Origin': embedOrigin,
               };
-              const firstUrl = fcCandidates[0];
-              const isDash = firstUrl.toLowerCase().includes('.mpd');
-              return [
-                {
+              return fcCandidates.slice(0, 4).map((fcUrl, idx) => {
+                const isDash = fcUrl.toLowerCase().includes('.mpd');
+                return {
                   ...source,
-                  id: `${source.id}_fc0`,
+                  id: `${source.id}_fc${idx}`,
                   format: isDash ? 'dash' : 'hls',
-                  url: firstUrl,
+                  url: fcUrl,
                   headers: streamHeaders,
                   acceptSSL: true,
-                  proxiedUrl: buildProxyUrl(firstUrl, streamHeaders, true, Boolean(source.clearKey)),
+                  proxiedUrl: buildProxyUrl(fcUrl, streamHeaders, true, Boolean(source.clearKey)),
                   tag: source.tag || (isDash ? 'DASH' : 'HLS'),
                   qualityTag: source.qualityTag || (isDash ? 'DASH' : 'HLS'),
-                  status: 'verified',
-                },
-              ];
+                  status: 'verified' as const,
+                };
+              });
             }
           } catch {
             // ignore Firecrawl fallback error
@@ -966,40 +976,121 @@ export class DramaLiveService {
       return this.endpoints;
     }
 
-    try {
-      const data = await this.postEncrypted<{
-        result: number;
-        settings?: {
-          serverSettingsModel?: {
-            server_url?: string;
-            live_url?: string;
-            redirect_url?: string;
-            fgcode_url?: string;
-            webPlayerUrl?: string;
-            webPlayerSecret?: string;
+    return upstreamConnectionManager.executeSingleFlight(`gs:${force ? 'force' : 'normal'}`, async () => {
+      const innerNow = Date.now();
+      if (!force && this.endpoints.fetchedAt > 0 && innerNow - this.endpoints.fetchedAt < SETTINGS_TTL_MS) {
+        return this.endpoints;
+      }
+
+      try {
+        const candidateGsUrls = [
+          `${this.endpoints.mainUrl.replace(/\/+$/, '')}/gs`,
+          ...BOOTSTRAP_MIRRORS.map((m) => `${m.replace(/\/+$/, '')}/gs`),
+        ];
+        const data = await upstreamConnectionManager.runWithMirrorFailover(
+          candidateGsUrls,
+          'main',
+          async (gsUrl) =>
+            this.postEncrypted<{
+              result: number;
+              settings?: {
+                serverSettingsModel?: {
+                  server_url?: string;
+                  live_url?: string;
+                  redirect_url?: string;
+                  fgcode_url?: string;
+                  webPlayerUrl?: string;
+                  webPlayerSecret?: string;
+                };
+              };
+            }>(gsUrl, this.buildBasePayload('KEY_ACTIVATED', 'en'), 8000)
+        );
+
+        const model = data.settings?.serverSettingsModel;
+        if (data.result === 0 && model) {
+          const nextEndpoints: ServerEndpoints = {
+            mainUrl: preferWorkingHttpsEndpoint(model.server_url, MAIN_BOOTSTRAP_URL),
+            liveUrl: preferWorkingHttpsEndpoint(model.live_url, DEFAULT_LIVE_URL),
+            redirectUrl: preferWorkingHttpsEndpoint(model.redirect_url, DEFAULT_REDIRECT_URL),
+            fgcodeUrl: model.fgcode_url || 'fgcode.org',
+            webPlayerUrl: model.webPlayerUrl || 'https://li0.highperformanceconnect.shop/player/v3/player.html#',
+            webPlayerSecret: model.webPlayerSecret || 'REPLACE_WITH_YOUR_SECRET',
+            fetchedAt: Date.now(),
           };
-        };
-      }>(`${MAIN_BOOTSTRAP_URL}gs`, this.buildBasePayload('KEY_ACTIVATED', 'en'));
-
-      const model = data.settings?.serverSettingsModel;
-      if (data.result === 0 && model) {
-        this.endpoints = {
-          mainUrl: preferWorkingHttpsEndpoint(model.server_url, MAIN_BOOTSTRAP_URL),
-          liveUrl: preferWorkingHttpsEndpoint(model.live_url, DEFAULT_LIVE_URL),
-          redirectUrl: preferWorkingHttpsEndpoint(model.redirect_url, DEFAULT_REDIRECT_URL),
-          fgcodeUrl: model.fgcode_url || 'fgcode.org',
-          webPlayerUrl: model.webPlayerUrl || 'https://li0.highperformanceconnect.shop/player/v3/player.html#',
-          webPlayerSecret: model.webPlayerSecret || 'REPLACE_WITH_YOUR_SECRET',
-          fetchedAt: now,
-        };
+          this.endpoints = nextEndpoints;
+          upstreamConnectionManager.registerMirror(nextEndpoints.mainUrl, 'main');
+          upstreamConnectionManager.registerMirror(nextEndpoints.liveUrl, 'live');
+          upstreamConnectionManager.registerMirror(nextEndpoints.redirectUrl, 'redirect');
+          upstreamConnectionManager.registerMirror(nextEndpoints.webPlayerUrl, 'player');
+          void upstreamConnectionManager.prewarmStreamOrigins([
+            nextEndpoints.liveUrl,
+            nextEndpoints.redirectUrl,
+            nextEndpoints.webPlayerUrl,
+          ]);
+        }
+      } catch {
+        if (this.endpoints.fetchedAt === 0) {
+          this.endpoints.fetchedAt = Date.now() - SETTINGS_TTL_MS + 30_000;
+        }
       }
-    } catch {
-      if (this.endpoints.fetchedAt === 0) {
-        this.endpoints.fetchedAt = now - SETTINGS_TTL_MS + 30_000;
-      }
-    }
 
-    return this.endpoints;
+      return this.endpoints;
+    });
+  }
+
+  async getUpstreamPlayersCatalog(force = false): Promise<UpstreamPlayersCatalog> {
+    const endpoints = await this.ensureSettings(force);
+    const liveOrigin = (() => {
+      try {
+        return new URL(endpoints.liveUrl).origin;
+      } catch {
+        return 'https://li0.highperformanceconnect.shop';
+      }
+    })();
+    const redirectOrigin = (() => {
+      try {
+        return new URL(endpoints.redirectUrl).origin;
+      } catch {
+        return 'https://re0.highperformanceconnect.shop';
+      }
+    })();
+    const mainOrigin = (() => {
+      try {
+        return new URL(endpoints.mainUrl).origin;
+      } catch {
+        return 'https://main.fastconnections.online';
+      }
+    })();
+
+    const mirrorCandidates = Array.from(
+      new Set([
+        endpoints.webPlayerUrl,
+        `${liveOrigin}/player/v3/player.html#`,
+        `${liveOrigin}/player/v3/web.html`,
+        `${mainOrigin}/player/v3/player.html#`,
+        `${redirectOrigin}/player/v3/web.html`,
+      ].filter((u) => u && u.startsWith('http')))
+    );
+
+    await upstreamConnectionManager.prewarmStreamOrigins(mirrorCandidates, 5);
+
+    const availableEngines = [
+      { id: 'hlsjs', name: 'HLS.js فائق السرعة', origin: 'local-browser', protocol: 'hls' },
+      { id: 'shaka', name: 'Shaka DASH / ClearKey', origin: 'local-browser', protocol: 'dash' },
+      { id: 'clappr', name: 'Clappr الرسمي المحسّن', origin: 'local-official', protocol: 'hls/dash' },
+      { id: 'webplayer', name: 'مشغل المصدر المباشر (V3)', origin: liveOrigin, protocol: 'encrypted-hash' },
+      { id: 'embed', name: 'عارض سيرفرات المصدر (/gp)', origin: redirectOrigin, protocol: 'iframe' },
+      { id: 'html5', name: 'HTML5 Native Direct', origin: 'local-browser', protocol: 'hls/audio' },
+    ];
+
+    return {
+      primaryWebPlayerUrl: endpoints.webPlayerUrl,
+      mirrorPlayerUrls: mirrorCandidates,
+      redirectPlayerUrl: endpoints.redirectUrl,
+      availableEngines,
+      updatedAt: new Date(endpoints.fetchedAt || Date.now()).toISOString(),
+      connection: upstreamConnectionManager.getTelemetry(),
+    };
   }
 
   private async resolveDoubleRedirectPlayer(
@@ -1204,16 +1295,30 @@ export class DramaLiveService {
     payloadBuilder: () => Record<string, unknown>,
     forceRefresh = false
   ): Promise<T> {
-    let endpoints = await this.ensureSettings(forceRefresh);
-    let baseLive = endpoints.liveUrl.replace(/\/+$/, '');
+    const endpoints = await this.ensureSettings(forceRefresh);
+    const liveBases = Array.from(
+      new Set([
+        endpoints.liveUrl.replace(/\/+$/, ''),
+        DEFAULT_LIVE_URL.replace(/\/+$/, ''),
+        endpoints.mainUrl.replace(/\/+$/, ''),
+      ])
+    ).filter((u) => u.startsWith('http'));
+
     try {
-      return await this.postEncrypted<T>(`${baseLive}/${pathSegment}`, payloadBuilder());
+      return await upstreamConnectionManager.runWithMirrorFailover(
+        liveBases.map((base) => `${base}/${pathSegment}`),
+        'live',
+        (url) => this.postEncrypted<T>(url, payloadBuilder(), 10000)
+      );
     } catch (firstErr) {
-      endpoints = await this.ensureSettings(true);
-      const nextLive = endpoints.liveUrl.replace(/\/+$/, '');
-      if (nextLive !== baseLive) {
-        baseLive = nextLive;
-        return await this.postEncrypted<T>(`${baseLive}/${pathSegment}`, payloadBuilder());
+      const refreshed = await this.ensureSettings(true);
+      const nextLive = refreshed.liveUrl.replace(/\/+$/, '');
+      if (nextLive && !liveBases.includes(nextLive)) {
+        return await upstreamConnectionManager.runWithMirrorFailover(
+          [`${nextLive}/${pathSegment}`],
+          'live',
+          (url) => this.postEncrypted<T>(url, payloadBuilder(), 10000)
+        );
       }
       throw firstErr;
     }
@@ -1414,87 +1519,98 @@ export class DramaLiveService {
       };
     }
 
-    await this.ensureActivated(cleanCode);
+    return upstreamConnectionManager.executeSingleFlight(
+      `glasbi:${cleanCode}:${channelId}:${forceRefresh ? '1' : '0'}`,
+      async () => {
+        await this.ensureActivated(cleanCode);
 
-    const res = await this.postLiveWithRetry<{
-      result: number;
-      live?: {
-        type?: string;
-        id_live?: string;
-        name?: string;
-        url?: string;
-        agent?: string;
-        backup?: string;
-        img_url?: string;
-        id_topic?: string;
-      } | null;
-    }>(
-      'glasbi',
-      () => ({
-        ...this.buildBasePayload(cleanCode, language),
-        id: channelId,
-      }),
-      forceRefresh
-    );
+        const res = await this.postLiveWithRetry<{
+          result: number;
+          live?: {
+            type?: string;
+            id_live?: string;
+            name?: string;
+            url?: string;
+            agent?: string;
+            backup?: string;
+            img_url?: string;
+            id_topic?: string;
+          } | null;
+        }>(
+          'glasbi',
+          () => ({
+            ...this.buildBasePayload(cleanCode, language),
+            id: channelId,
+          }),
+          forceRefresh
+        );
 
-    if (!res.live) {
-      if (cached) {
+        if (!res.live) {
+          if (cached) {
+            return {
+              channel: cached.value.channel,
+              sources: cached.value.sources,
+              updatedAt: new Date(cached.fetchedAt).toISOString(),
+            };
+          }
+          throw new Error('لم يتم العثور على روابط بث لهذه القناة');
+        }
+
+        const endpoints = await this.ensureSettings();
+        const baseRedirect = endpoints.redirectUrl.replace(/\/+$/, '');
+        const mapped = this.mapRawChannel(res.live, res.live.id_topic || '', type);
+        const cachedOrResolved = await this.resolveChannelSlots(
+          channelId,
+          mapped.rawUrl,
+          mapped.agent,
+          mapped.backupRaw,
+          mapped.type,
+          cleanCode,
+          language,
+          baseRedirect
+        );
+
+        const extraAdminServers = adminStore.getExtraServersForChannel(channelId);
+
+        // Put admin extra servers + verified HLS/DASH streams first, then live embeds, then backups
+        const tierOrder = (s: StreamSource): number => {
+          if (s.status === 'verified') return 0;
+          if (s.status === 'embed') return 1;
+          return 2;
+        };
+
+        const merged = [...extraAdminServers, ...cachedOrResolved];
+        const sorted = merged
+          .sort((a, b) => tierOrder(a) - tierOrder(b))
+          .map((s, idx) => ({
+            ...s,
+            label: s.id.startsWith('admin_')
+              ? `سيرفر ${idx + 1} · ${s.label}`
+              : `سيرفر ${idx + 1} · ${s.tag || s.qualityTag || s.label}`,
+            officialPlayerUrl: buildOfficialPlayerUrl(
+              s,
+              endpoints.webPlayerUrl,
+              endpoints.webPlayerSecret
+            ),
+          }));
+
+        // Warm top direct CDN hosts asynchronously so instant switching incurs zero TLS handshake lag
+        void upstreamConnectionManager.prewarmStreamOrigins(
+          sorted.slice(0, 5).map((s) => s.url),
+          4
+        );
+
+        mapped.sources = sorted;
+        this.streamsCache.set(cacheKey, { value: { channel: mapped, sources: sorted }, fetchedAt: Date.now() });
+        this.lastSyncedAt = new Date().toISOString();
+
         return {
-          channel: cached.value.channel,
-          sources: cached.value.sources,
-          updatedAt: new Date(cached.fetchedAt).toISOString(),
+          channel: mapped,
+          sources: sorted,
+          updatedAt: this.lastSyncedAt,
         };
       }
-      throw new Error('لم يتم العثور على روابط بث لهذه القناة');
-    }
-
-    const endpoints = await this.ensureSettings();
-    const baseRedirect = endpoints.redirectUrl.replace(/\/+$/, '');
-    const mapped = this.mapRawChannel(res.live, res.live.id_topic || '', type);
-    const cachedOrResolved = await this.resolveChannelSlots(
-      channelId,
-      mapped.rawUrl,
-      mapped.agent,
-      mapped.backupRaw,
-      mapped.type,
-      cleanCode,
-      language,
-      baseRedirect
     );
-
-    const extraAdminServers = adminStore.getExtraServersForChannel(channelId);
-
-    // Put admin extra servers + verified HLS/DASH streams first, then live embeds, then backups
-    const tierOrder = (s: StreamSource): number => {
-      if (s.status === 'verified') return 0;
-      if (s.status === 'embed') return 1;
-      return 2;
-    };
-
-    const merged = [...extraAdminServers, ...cachedOrResolved];
-    const sorted = merged
-      .sort((a, b) => tierOrder(a) - tierOrder(b))
-      .map((s, idx) => ({
-        ...s,
-        label: s.id.startsWith('admin_')
-          ? `سيرفر ${idx + 1} · ${s.label}`
-          : `سيرفر ${idx + 1} · ${s.tag || s.qualityTag || s.label}`,
-        officialPlayerUrl: buildOfficialPlayerUrl(
-          s,
-          endpoints.webPlayerUrl,
-          endpoints.webPlayerSecret
-        ),
-      }));
-
-    mapped.sources = sorted;
-    this.streamsCache.set(cacheKey, { value: { channel: mapped, sources: sorted }, fetchedAt: Date.now() });
-    this.lastSyncedAt = new Date().toISOString();
-
-    return {
-      channel: mapped,
-      sources: sorted,
-      updatedAt: this.lastSyncedAt,
-    };
   }
 
   async getStatus(fgCode = DEFAULT_FG_CODE): Promise<SyncStatus> {
