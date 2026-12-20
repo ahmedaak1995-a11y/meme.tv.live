@@ -46,7 +46,12 @@ interface StoredAuth {
 interface StoredSiteFile {
   config: PublicSiteConfig;
   auth: StoredAuth;
+  xApiKey?: string;
   updatedAt: string;
+}
+
+function generatePersistentApiKey(): string {
+  return `memi_ak_${crypto.randomBytes(24).toString('hex')}`;
 }
 
 const DEFAULT_PUBLIC_CONFIG: PublicSiteConfig = {
@@ -128,7 +133,7 @@ const DEFAULT_PUBLIC_CONFIG: PublicSiteConfig = {
 
   fgCode: (process.env.DEFAULT_FG_CODE || '232425').replace(/\s+/g, '') || '232425',
   autoAcceptTerms: true,
-  syncIntervalSeconds: 45,
+  syncIntervalSeconds: 20,
   useFirecrawlIfAvailable: true,
   defaultTopicId: 'bein_sport',
 
@@ -467,11 +472,21 @@ class AdminStore {
           parsed.auth && parsed.auth.username && parsed.auth.passwordSalt && parsed.auth.passwordHash
             ? parsed.auth
             : getEnvOrDefaultAuth();
-        return {
+        const existingKey =
+          typeof parsed.xApiKey === 'string' && parsed.xApiKey.trim().length >= 16
+            ? parsed.xApiKey.trim()
+            : '';
+        const xApiKey = existingKey || generatePersistentApiKey();
+        const loaded: StoredSiteFile = {
           config: mergedConfig,
           auth,
+          xApiKey,
           updatedAt: parsed.updatedAt || new Date().toISOString(),
         };
+        if (!existingKey) {
+          this.persistSync(loaded);
+        }
+        return loaded;
       }
     } catch {
       // Fallback to defaults if file corrupt
@@ -480,6 +495,7 @@ class AdminStore {
     const initial: StoredSiteFile = {
       config: { ...DEFAULT_PUBLIC_CONFIG },
       auth: getEnvOrDefaultAuth(),
+      xApiKey: generatePersistentApiKey(),
       updatedAt: new Date().toISOString(),
     };
     this.persistSync(initial);
@@ -510,11 +526,41 @@ class AdminStore {
     return this.state.auth.username;
   }
 
+  getXApiKey(): string {
+    if (!this.state.xApiKey || this.state.xApiKey.trim().length < 16) {
+      this.state.xApiKey = generatePersistentApiKey();
+      this.state.updatedAt = new Date().toISOString();
+      this.persistSync(this.state);
+    }
+    return this.state.xApiKey;
+  }
+
+  verifyXApiKey(candidate: string | undefined | null): boolean {
+    if (!candidate || typeof candidate !== 'string') return false;
+    const expected = this.getXApiKey();
+    const a = Buffer.from(candidate.trim(), 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  regenerateXApiKey(): string {
+    const nextKey = generatePersistentApiKey();
+    this.state = {
+      ...this.state,
+      xApiKey: nextKey,
+      updatedAt: new Date().toISOString(),
+    };
+    this.persistSync(this.state);
+    return nextKey;
+  }
+
   getAdminConfig(): AdminSiteConfig {
     return {
       ...this.state.config,
       adminUsername: this.getEffectiveUsername(),
       firecrawlConfigured: Boolean((process.env.FIRECRAWL_API_KEY || '').trim()),
+      xApiKey: this.getXApiKey(),
       updatedAt: this.state.updatedAt,
     };
   }

@@ -2,15 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, ty
 import {
   Activity,
   ArrowRight,
+  Check,
   CheckCircle2,
   Clock,
-  Cloud,
-  Download,
+  Copy,
   Eraser,
   Eye,
   EyeOff,
   Image as ImageIcon,
+  KeyRound,
   Layers,
+  Link2,
   Lock,
   LogOut,
   Move,
@@ -39,11 +41,11 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { User } from 'firebase/auth';
 import type { BroadcastChannel, BroadcastTopic, PlayerEngineId } from '../types/broadcast';
 import type {
   AccentPreset,
   AdminSiteConfig,
+  BeinRepairSummary,
   ChannelOverrideEntry,
   CrawlerSnapshot,
   CustomChannelEntry,
@@ -63,28 +65,6 @@ import type {
   WatermarkTransition,
 } from '../types/config';
 import { ACCENT_PALETTES, SITE_TEMPLATES, getAccentPalette } from '../utils/accentTheme';
-import {
-  BOOTSTRAP_ADMIN_EMAIL,
-  CLOUD_DATABASE_ID,
-  CLOUD_PROJECT_ID,
-  deleteChannelOverrideFromFirestore,
-  deleteCustomChannelFromFirestore,
-  deleteExtraServersForChannelFromFirestore,
-  describeFirestoreErrorAr,
-  isVerifiedAdminUser,
-  observeAuth,
-  pullFullCloudSnapshotFromFirestore,
-  saveChannelOverrideToFirestore,
-  saveCustomChannelToFirestore,
-  saveExtraServersForChannelToFirestore,
-  saveSiteConfigToFirestore,
-  signInWithGoogleAccount,
-  signOutFirebase,
-  syncAllChannelOverridesToFirestore,
-  syncAllCustomChannelsToFirestore,
-  syncAllExtraServersToFirestore,
-  verifyCloudAdminAccess,
-} from '../firebase';
 import {
   hexToRgb,
   processImageRemoveBackground,
@@ -342,15 +322,21 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
   const draggingWmRef = useRef(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
 
-  // Firebase Google Auth state for live Firestore cloud sync
-  const [fbUser, setFbUser] = useState<User | null>(null);
-  const [syncingCloud, setSyncingCloud] = useState(false);
-  const [pullingCloud, setPullingCloud] = useState(false);
-  const [checkingCloud, setCheckingCloud] = useState(false);
-  const [lastCloudSyncAt, setLastCloudSyncAt] = useState<string | null>(null);
-  const [cloudError, setCloudError] = useState<string | null>(null);
-  const [cloudDiagnostic, setCloudDiagnostic] = useState<string | null>(null);
-  const isCloudAdmin = isVerifiedAdminUser(fbUser);
+  // Dedicated beIN Sports repair & fastest-server engine state
+  const [beinSummary, setBeinSummary] = useState<BeinRepairSummary | null>(null);
+  const [repairingBein, setRepairingBein] = useState(false);
+
+  // Persistent Android App X-API-Key state
+  const [apiKeyInfo, setApiKeyInfo] = useState<{
+    xApiKey: string;
+    baseUrl: string;
+    headerName: string;
+    endpoints: Record<string, string>;
+  } | null>(null);
+  const [copiedField, setCopiedField] = useState<'key' | 'url' | null>(null);
+  const [testingApiKey, setTestingApiKey] = useState(false);
+  const [apiTestResult, setApiTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [regeneratingKey, setRegeneratingKey] = useState(false);
 
   // Best-player optimizer script state
   const [optimizingPlayers, setOptimizingPlayers] = useState(false);
@@ -488,10 +474,62 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
     return () => window.clearInterval(timer);
   }, [token, crawler?.running, refreshCrawler, loadTopicsList]);
 
-  useEffect(() => {
-    const unsub = observeAuth((u) => setFbUser(u));
-    return () => unsub();
+  const refreshBeinStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/bein/status', { cache: 'no-store' });
+      if (res.ok) {
+        const data = (await res.json()) as { summary?: BeinRepairSummary };
+        if (data.summary) setBeinSummary(data.summary);
+      }
+    } catch {
+      // ignore transient error
+    }
   }, []);
+
+  const loadApiKeyInfo = useCallback(async () => {
+    if (!token) return;
+    try {
+      const res = await fetch('/api/admin/api-key', {
+        headers: authHeaders(token),
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          ok?: boolean;
+          xApiKey?: string;
+          baseUrl?: string;
+          headerName?: string;
+          endpoints?: Record<string, string>;
+        };
+        if (data.xApiKey) {
+          setApiKeyInfo({
+            xApiKey: data.xApiKey,
+            baseUrl: data.baseUrl || window.location.origin,
+            headerName: data.headerName || 'X-API-Key',
+            endpoints: data.endpoints || {
+              bootstrap: '/api/v1/android/bootstrap',
+              topics: '/api/v1/android/topics',
+              channels: '/api/v1/android/channels?topic=bein_sport',
+              bein: '/api/v1/android/bein',
+              streams: '/api/v1/android/channel/{channelId}/streams',
+            },
+          });
+        }
+      }
+    } catch {
+      // ignore transient error
+    }
+  }, [token, authHeaders]);
+
+  useEffect(() => {
+    if (!token) return;
+    void refreshBeinStatus();
+    void loadApiKeyInfo();
+    const t = window.setInterval(() => {
+      void refreshBeinStatus();
+    }, 10000);
+    return () => window.clearInterval(t);
+  }, [token, refreshBeinStatus, loadApiKeyInfo]);
 
   useEffect(() => {
     if (token && tab === 'curation' && browseTopicId) {
@@ -779,21 +817,7 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       }
       setConfig(data.config);
       onConfigUpdated(data.config);
-      if (isCloudAdmin) {
-        try {
-          await saveSiteConfigToFirestore(data.config);
-          setLastCloudSyncAt(new Date().toISOString());
-          setCloudError(null);
-          showToast('ok', 'تم الحفظ محلياً ومزامنة قاعدة البيانات السحابية فوراً');
-          return;
-        } catch (err) {
-          const msg = describeFirestoreErrorAr(err);
-          setCloudError(msg);
-          showToast('err', `تم الحفظ محلياً فقط — ${msg}`);
-          return;
-        }
-      }
-      showToast('ok', `تم الحفظ محلياً فقط — اربط حساب المسؤول (${BOOTSTRAP_ADMIN_EMAIL}) لرفعه إلى السحابة`);
+      showToast('ok', 'تم حفظ الإعدادات وتطبيقها فوراً على المنصة');
     } catch {
       showToast('err', 'حدث خطأ أثناء الحفظ');
     } finally {
@@ -801,154 +825,121 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
     }
   };
 
-  const handleCloudGoogleSignIn = async () => {
-    setCloudError(null);
-    setCloudDiagnostic(null);
+  const handleRunBeinRepair = async () => {
+    if (!token) return;
+    setRepairingBein(true);
     try {
-      const user = await signInWithGoogleAccount();
-      setFbUser(user);
-      if (isVerifiedAdminUser(user)) {
-        const check = await verifyCloudAdminAccess();
-        setCloudDiagnostic(check.messageAr);
-        if (check.ok) {
-          showToast('ok', `تم التحقق وربط حساب المسؤول (${BOOTSTRAP_ADMIN_EMAIL}) بنجاح`);
-        } else {
-          setCloudError(check.messageAr);
-          showToast('err', check.messageAr);
-        }
-      } else {
-        const msg = `تم الدخول بحساب (${user.email || 'غير معروف'}) لكن الحساب المسؤول المعتمد هو (${BOOTSTRAP_ADMIN_EMAIL})`;
-        setCloudError(msg);
-        showToast('err', msg);
+      const res = await fetch('/api/admin/bein/repair', {
+        method: 'POST',
+        headers: authHeaders(token),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        summary?: BeinRepairSummary;
+        config?: AdminSiteConfig;
+        error?: string;
+      };
+      if (!res.ok || !data.summary) {
+        showToast('err', data.error || 'تعذر تشغيل سكريبت إصلاح قنوات beIN Sports');
+        return;
       }
-    } catch (err) {
-      const msg = describeFirestoreErrorAr(err);
-      setCloudError(msg);
-      showToast('err', msg);
-    }
-  };
-
-  const handleVerifyCloudAccess = async () => {
-    setCheckingCloud(true);
-    setCloudError(null);
-    try {
-      const result = await verifyCloudAdminAccess();
-      setCloudDiagnostic(result.messageAr);
-      if (result.ok && result.isAuthorizedAdmin) {
-        showToast('ok', result.messageAr);
-      } else if (result.ok) {
-        showToast('ok', result.messageAr);
-      } else {
-        setCloudError(result.messageAr);
-        showToast('err', result.messageAr);
-      }
-    } catch (err) {
-      const msg = describeFirestoreErrorAr(err);
-      setCloudError(msg);
-      showToast('err', msg);
-    } finally {
-      setCheckingCloud(false);
-    }
-  };
-
-  const handleCloudPushNow = async () => {
-    if (!config) return;
-    setSyncingCloud(true);
-    setCloudError(null);
-    let currentStep = 'الإعدادات المحلية';
-    try {
-      // Force-refresh Firebase JWT so Firestore rules always receive latest verified email claims
-      if (fbUser) {
-        try {
-          await fbUser.getIdToken(true);
-        } catch {
-          // continue and let Firestore report exact state if needed
-        }
-      }
-
-      // 1. Persist current UI edits to the local backend first so both stay identical
-      let latestConfig: AdminSiteConfig = config;
-      if (token) {
-        const res = await fetch('/api/admin/config', {
-          method: 'PUT',
-          headers: authHeaders(token),
-          body: JSON.stringify(config),
-        });
-        const data = (await res.json()) as { config?: AdminSiteConfig; error?: string };
-        if (!res.ok || !data.config) {
-          throw new Error(data.error || 'تعذر حفظ التعديلات على الخادم قبل الرفع للسحابة');
-        }
-        latestConfig = data.config;
+      setBeinSummary(data.summary);
+      if (data.config) {
         setConfig(data.config);
         onConfigUpdated(data.config);
       }
-
-      // 2. Push sequentially with exact step attribution so any error shows the exact collection path
-      currentStep = 'siteConfig/main';
-      await saveSiteConfigToFirestore(latestConfig);
-
-      currentStep = 'customChannels';
-      const customCount = await syncAllCustomChannelsToFirestore(
-        latestConfig.customChannels || [],
-        true
-      );
-
-      currentStep = 'channelOverrides';
-      const overrideCount = await syncAllChannelOverridesToFirestore(
-        latestConfig.channelOverrides || {},
-        true
-      );
-
-      currentStep = 'extraServers';
-      const extraCount = await syncAllExtraServersToFirestore(
-        latestConfig.extraServers || {},
-        true
-      );
-
-      setLastCloudSyncAt(new Date().toISOString());
-      setCloudDiagnostic(`تم رفع ومزامنة كل الإعدادات بنجاح على قاعدة (${CLOUD_DATABASE_ID})`);
       showToast(
         'ok',
-        `تم الرفع للسحابة بالكامل (${customCount} قناة مخصصة · ${overrideCount} تخصيص · ${extraCount} مجموعة سيرفرات إضافية)`
+        `تم فحص وإصلاح ${data.summary.readyChannels}/${data.summary.totalChannels} قناة beIN (متوسط ${data.summary.avgFastestLatencyMs}ms)`
       );
-    } catch (err) {
-      const msg = describeFirestoreErrorAr(err, currentStep);
-      setCloudError(msg);
-      showToast('err', msg);
+    } catch {
+      showToast('err', 'تعذر الاتصال بخادم إصلاح قنوات beIN Sports');
     } finally {
-      setSyncingCloud(false);
+      setRepairingBein(false);
     }
   };
 
-  const handleCloudPullNow = async () => {
-    if (!token) return;
-    setPullingCloud(true);
-    setCloudError(null);
+  const handleCopyText = async (text: string, field: 'key' | 'url') => {
+    if (!text) return;
     try {
-      const snapshot = await pullFullCloudSnapshotFromFirestore();
-      const res = await fetch('/api/admin/cloud-pull', {
-        method: 'POST',
-        headers: authHeaders(token),
-        body: JSON.stringify(snapshot),
+      await navigator.clipboard.writeText(text);
+      setCopiedField(field);
+      showToast('ok', field === 'key' ? 'تم نسخ كود X-API-Key بنجاح' : 'تم نسخ رابط الخادم');
+      window.setTimeout(() => setCopiedField((prev) => (prev === field ? null : prev)), 2200);
+    } catch {
+      showToast('err', 'تعذر النسخ التلقائي — حدد النص وانسخه يدوياً');
+    }
+  };
+
+  const handleTestApiKey = async () => {
+    const key = apiKeyInfo?.xApiKey || config?.xApiKey;
+    if (!key) return;
+    setTestingApiKey(true);
+    setApiTestResult(null);
+    const started = performance.now();
+    try {
+      const res = await fetch('/api/v1/android/bootstrap', {
+        headers: { 'X-API-Key': key },
+        cache: 'no-store',
       });
-      const data = (await res.json()) as { config?: AdminSiteConfig; error?: string };
-      if (!res.ok || !data.config) {
-        showToast('err', data.error || 'تعذر تطبيق بيانات السحابة محلياً');
+      const elapsed = Math.round(performance.now() - started);
+      if (!res.ok) {
+        setApiTestResult({ ok: false, text: `فشل الاختبار (HTTP ${res.status})` });
         return;
       }
-      setConfig(data.config);
-      onConfigUpdated(data.config);
-      setLastCloudSyncAt(new Date().toISOString());
-      showToast(
-        'ok',
-        `تم استيراد أحدث حالة من السحابة (${snapshot.customChannels.length} قناة مخصصة · ${Object.keys(snapshot.channelOverrides).length} تخصيص · ${Object.keys(snapshot.extraServers).length} سيرفرات إضافية)`
-      );
-    } catch (err) {
-      const msg = describeFirestoreErrorAr(err);
-      setCloudError(msg);
-      showToast('err', msg);
+      const data = (await res.json()) as {
+        ok?: boolean;
+        tvTopics?: unknown[];
+        beinChannels?: unknown[];
+      };
+      setApiTestResult({
+        ok: true,
+        text: `متصل ويعمل · ${data.tvTopics?.length ?? 0} باقة · ${data.beinChannels?.length ?? 0} قناة beIN · ${elapsed}ms`,
+      });
+      showToast('ok', 'كود X-API-Key يعمل بنجاح وجاهز للربط بتطبيق الأندرويد');
+    } catch {
+      setApiTestResult({ ok: false, text: 'تعذر الاتصال بنقطة /api/v1/android/bootstrap' });
     } finally {
-      setPullingCloud(false);
+      setTestingApiKey(false);
+    }
+  };
+
+  const handleRegenerateApiKey = async () => {
+    if (!token || regeneratingKey) return;
+    setRegeneratingKey(true);
+    try {
+      const res = await fetch('/api/admin/api-key/regenerate', {
+        method: 'POST',
+        headers: authHeaders(token),
+      });
+      const data = (await res.json()) as { ok?: boolean; xApiKey?: string; error?: string };
+      if (!res.ok || !data.xApiKey) {
+        showToast('err', data.error || 'تعذر تجديد المفتاح');
+        return;
+      }
+      setApiKeyInfo((prev) =>
+        prev
+          ? { ...prev, xApiKey: data.xApiKey! }
+          : {
+              xApiKey: data.xApiKey!,
+              baseUrl: window.location.origin,
+              headerName: 'X-API-Key',
+              endpoints: {
+                bootstrap: '/api/v1/android/bootstrap',
+                topics: '/api/v1/android/topics',
+                channels: '/api/v1/android/channels?topic=bein_sport',
+                bein: '/api/v1/android/bein',
+                streams: '/api/v1/android/channel/{channelId}/streams',
+              },
+            }
+      );
+      setConfig((prev) => (prev ? { ...prev, xApiKey: data.xApiKey! } : prev));
+      setApiTestResult(null);
+      showToast('ok', 'تم إنشاء مفتاح X-API-Key جديد وحفظه دائماً — حدّثه داخل تطبيق الأندرويد');
+    } catch {
+      showToast('err', 'حدث خطأ أثناء تجديد المفتاح');
+    } finally {
+      setRegeneratingKey(false);
     }
   };
 
@@ -983,15 +974,6 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       onConfigUpdated(data.config);
       setFastPlaySummary(data.summary);
 
-      if (isCloudAdmin && data.config.channelOverrides) {
-        try {
-          await syncAllChannelOverridesToFirestore(data.config.channelOverrides);
-          setLastCloudSyncAt(new Date().toISOString());
-          setCloudError(null);
-        } catch (err) {
-          setCloudError(describeFirestoreErrorAr(err, 'channelOverrides'));
-        }
-      }
       showToast(
         'ok',
         `تم تأمين التشغيل الفوري لـ ${data.summary.guaranteedCount}/${data.summary.totalChannels} قناة (متوسط الاستجابة ${data.summary.avgFirstLatencyMs}ms)`
@@ -1039,26 +1021,10 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
         })
       );
 
-      if (isCloudAdmin && data.config.channelOverrides) {
-        try {
-          await syncAllChannelOverridesToFirestore(data.config.channelOverrides);
-          setLastCloudSyncAt(new Date().toISOString());
-          setCloudError(null);
-          showToast(
-            'ok',
-            `تم فحص ${data.summary.totalEvaluated} قناة وضبط أفضل مشغل ومزامنتها سحابياً`
-          );
-        } catch (err) {
-          const msg = describeFirestoreErrorAr(err);
-          setCloudError(msg);
-          showToast('err', `تم التحسين محلياً فقط — ${msg}`);
-        }
-      } else {
-        showToast(
-          'ok',
-          `تم فحص ${data.summary.totalEvaluated} قناة وضبط أفضل مشغل محلياً (اربط حساب السحابة للرفع)`
-        );
-      }
+      showToast(
+        'ok',
+        `تم فحص ${data.summary.totalEvaluated} قناة وضبط أفضل مشغل لكل قناة`
+      );
     } catch {
       showToast('err', 'حدث خطأ أثناء تشغيل سكريبت تحسين المشغلات');
     } finally {
@@ -1153,20 +1119,7 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
         )
       );
 
-      if (isCloudAdmin) {
-        try {
-          await saveChannelOverrideToFirestore(data.override);
-          setLastCloudSyncAt(new Date().toISOString());
-          setCloudError(null);
-          showToast('ok', 'تم حفظ القناة ومزامنتها فوراً مع قاعدة البيانات السحابية');
-        } catch (err) {
-          const msg = describeFirestoreErrorAr(err);
-          setCloudError(msg);
-          showToast('err', `تم الحفظ محلياً فقط — ${msg}`);
-        }
-      } else {
-        showToast('ok', 'تم تحديث اسم القناة وأيقونتها ومشغلها المفضل بنجاح');
-      }
+      showToast('ok', 'تم تحديث اسم القناة وأيقونتها ومشغلها المفضل بنجاح');
       setEditingChannel(null);
     } catch {
       showToast('err', 'حدث خطأ أثناء حفظ تعديل القناة');
@@ -1187,20 +1140,7 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       if (res.ok && data.config) {
         setConfig(data.config);
         onConfigUpdated(data.config);
-        if (isCloudAdmin) {
-          try {
-            await deleteChannelOverrideFromFirestore(channelId);
-            setLastCloudSyncAt(new Date().toISOString());
-            setCloudError(null);
-            showToast('ok', 'تمت إعادة القناة لإعداداتها الافتراضية ومزامنتها سحابياً');
-          } catch (err) {
-            const msg = describeFirestoreErrorAr(err);
-            setCloudError(msg);
-            showToast('err', `تمت الإعادة محلياً فقط — ${msg}`);
-          }
-        } else {
-          showToast('ok', 'تمت إعادة القناة محلياً فقط (اربط حساب السحابة للمزامنة)');
-        }
+        showToast('ok', 'تمت إعادة القناة إلى إعداداتها الافتراضية');
         setEditingChannel(null);
       } else {
         showToast('err', data.error || 'لا توجد تعديلات مخصصة لإزالتها');
@@ -1318,20 +1258,7 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       }
       setConfig(data.config);
       onConfigUpdated(data.config);
-      if (isCloudAdmin && data.channel) {
-        try {
-          await saveCustomChannelToFirestore(data.channel);
-          setLastCloudSyncAt(new Date().toISOString());
-          setCloudError(null);
-          showToast('ok', 'تمت إضافة القناة المخصصة ومزامنتها سحابياً بنجاح');
-        } catch (err) {
-          const msg = describeFirestoreErrorAr(err);
-          setCloudError(msg);
-          showToast('err', `تمت الإضافة محلياً فقط — ${msg}`);
-        }
-      } else {
-        showToast('ok', 'تمت إضافة القناة محلياً فقط (اربط حساب السحابة للرفع)');
-      }
+      showToast('ok', 'تمت إضافة القناة المخصصة بنجاح');
       setChName('');
       setChLogoUrl('');
       setChServerUrl('');
@@ -1353,20 +1280,7 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       if (res.ok && data.config) {
         setConfig(data.config);
         onConfigUpdated(data.config);
-        if (isCloudAdmin) {
-          try {
-            await deleteCustomChannelFromFirestore(id);
-            setLastCloudSyncAt(new Date().toISOString());
-            setCloudError(null);
-            showToast('ok', 'تم حذف القناة المخصصة محلياً وسحابياً');
-          } catch (err) {
-            const msg = describeFirestoreErrorAr(err);
-            setCloudError(msg);
-            showToast('err', `تم الحذف محلياً فقط — ${msg}`);
-          }
-        } else {
-          showToast('ok', 'تم حذف القناة محلياً فقط (اربط حساب السحابة للمزامنة)');
-        }
+        showToast('ok', 'تم حذف القناة المخصصة');
       }
     } catch {
       showToast('err', 'تعذر حذف القناة');
@@ -1401,21 +1315,7 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       setConfig(data.config);
       onConfigUpdated(data.config);
       setExtraUrl('');
-      if (isCloudAdmin) {
-        try {
-          const updatedList = data.config.extraServers?.[targetChannelId] || [];
-          await saveExtraServersForChannelToFirestore(targetChannelId, updatedList);
-          setLastCloudSyncAt(new Date().toISOString());
-          setCloudError(null);
-          showToast('ok', 'تمت إضافة السيرفر الإضافي ومزامنته سحابياً بنجاح');
-        } catch (err) {
-          const msg = describeFirestoreErrorAr(err);
-          setCloudError(msg);
-          showToast('err', `تمت الإضافة محلياً فقط — ${msg}`);
-        }
-      } else {
-        showToast('ok', 'تمت إضافة السيرفر محلياً فقط (اربط حساب السحابة للرفع)');
-      }
+      showToast('ok', 'تمت إضافة السيرفر الاحتياطي بنجاح');
     } catch {
       showToast('err', 'تعذر إضافة السيرفر');
     } finally {
@@ -1437,25 +1337,7 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
       if (res.ok && data.config) {
         setConfig(data.config);
         onConfigUpdated(data.config);
-        if (isCloudAdmin) {
-          try {
-            const remaining = data.config.extraServers?.[channelId] || [];
-            if (remaining.length > 0) {
-              await saveExtraServersForChannelToFirestore(channelId, remaining);
-            } else {
-              await deleteExtraServersForChannelFromFirestore(channelId);
-            }
-            setLastCloudSyncAt(new Date().toISOString());
-            setCloudError(null);
-            showToast('ok', 'تم حذف السيرفر الاحتياطي محلياً وسحابياً');
-          } catch (err) {
-            const msg = describeFirestoreErrorAr(err);
-            setCloudError(msg);
-            showToast('err', `تم الحذف محلياً فقط — ${msg}`);
-          }
-        } else {
-          showToast('ok', 'تم حذف السيرفر محلياً فقط (اربط حساب السحابة للمزامنة)');
-        }
+        showToast('ok', 'تم حذف السيرفر الاحتياطي');
       }
     } catch {
       showToast('err', 'تعذر حذف السيرفر');
@@ -1883,52 +1765,6 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
 
       {/* Main Console Content */}
       <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-5xl w-full mx-auto space-y-6">
-        {/* Persistent Cloud Admin Bar visible across ALL tabs */}
-        <div
-          className={`flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs ${
-            isCloudAdmin
-              ? 'border-emerald-400/25 bg-emerald-500/[0.08] text-emerald-100'
-              : 'border-amber-400/30 bg-amber-500/[0.08] text-amber-100'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <Cloud className="h-4 w-4 shrink-0" />
-            <span className="truncate font-bold">
-              {isCloudAdmin
-                ? `السحابة متصلة · ${fbUser?.email}`
-                : fbUser
-                  ? `حساب غير مخوّل (${fbUser.email}) · المطلوب: ${BOOTSTRAP_ADMIN_EMAIL}`
-                  : `غير مرتبط بالسحابة · اربط ${BOOTSTRAP_ADMIN_EMAIL} لرفع كل حفظ تلقائياً`}
-            </span>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {isCloudAdmin ? (
-              <button
-                type="button"
-                disabled={syncingCloud}
-                onClick={() => void handleCloudPushNow()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-extrabold text-white hover:bg-emerald-500 disabled:opacity-60"
-              >
-                <Upload className={`h-3 w-3 ${syncingCloud ? 'animate-pulse' : ''}`} />
-                <span>{syncingCloud ? 'جارٍ الرفع...' : 'رفع الكل للسحابة'}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void handleCloudGoogleSignIn()}
-                className="rounded-lg bg-amber-500 px-3 py-1.5 text-[11px] font-extrabold text-slate-950 hover:bg-amber-400"
-              >
-                ربط حساب المسؤول
-              </button>
-            )}
-          </div>
-        </div>
-
-        {cloudError && tab !== 'overview' && (
-          <div className="rounded-xl border border-rose-500/35 bg-rose-500/15 px-4 py-2.5 text-xs font-semibold text-rose-200">
-            {cloudError}
-          </div>
-        )}
 
         {notice && (
           <div
@@ -2024,98 +1860,212 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
               </div>
             </div>
 
-            {/* Cloud Firestore Real-Time Two-Way Sync Card */}
-            <div className="rounded-2xl border border-emerald-400/20 bg-emerald-500/[0.06] p-4 sm:p-5 space-y-3">
+            {/* Dedicated beIN Sports Repair & Fastest-Server Engine Card */}
+            <div className="rounded-xl border border-white/[0.1] bg-[#12151C] p-4 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div className="flex items-start gap-3 min-w-0">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300">
-                    <Cloud className="h-5 w-5" />
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">
+                    <Zap className="h-5 w-5" />
                   </div>
                   <div className="min-w-0">
-                    <h3 className="text-sm font-extrabold text-white">
-                      قاعدة البيانات السحابية الحقيقية (Firestore — مزامنة ثنائية الاتجاه)
+                    <h3 className="text-sm font-bold text-white">
+                      سكريبت جلب وإصلاح وتسريع قنوات beIN Sports (تلقائي كل 25 ثانية)
                     </h3>
-                    <p className="text-xs text-slate-300 mt-0.5">
-                      {isCloudAdmin
-                        ? `متصل بحساب المسؤول (${fbUser?.email}) · قنوات مخصصة: ${(config.customChannels || []).length} · تخصيصات: ${Object.keys(config.channelOverrides || {}).length} · سيرفرات إضافية: ${Object.keys(config.extraServers || {}).length}`
-                        : fbUser
-                          ? `تم الدخول بـ (${fbUser.email}) — الحساب المعتمد للكتابة هو (${BOOTSTRAP_ADMIN_EMAIL})`
-                          : `اربط حساب Google المسؤول (${BOOTSTRAP_ADMIN_EMAIL}) لتفعيل المزامنة السحابية الكاملة`}
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      يصحح الروابط المخطئة (HTML/Embed/المكررة)، يفحص سرعة الاستجابة، يرتب أسرع سيرفر أولاً، ويختار المشغل الأسرع والأكثر توافقاً لكل قناة.
                     </p>
-                    <p className="mt-1 font-mono-num text-[10px] text-slate-400" dir="ltr">
-                      Project: {CLOUD_PROJECT_ID} · DB: {CLOUD_DATABASE_ID}
+                    <p className="mt-1 font-mono-num text-[11px] text-slate-300">
+                      {beinSummary?.lastRunAt
+                        ? `آخر فحص وإصلاح: ${new Date(beinSummary.lastRunAt).toLocaleTimeString('ar')} · الزمن: ${beinSummary.durationMs}ms`
+                        : 'يعمل في الخلفية تلقائياً فور بدء الخادم'}
                     </p>
-                    {lastCloudSyncAt && (
-                      <p className="mt-1 flex items-center gap-1 text-[11px] text-emerald-300/90">
-                        <Clock className="h-3 w-3" />
-                        <span>آخر مزامنة ناجحة: {new Date(lastCloudSyncAt).toLocaleTimeString('ar')}</span>
-                      </p>
-                    )}
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    disabled={checkingCloud}
-                    onClick={() => void handleVerifyCloudAccess()}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/8 px-3 py-2 text-xs font-bold text-slate-100 hover:bg-white/15 disabled:opacity-60"
-                  >
-                    <Shield className={`h-3.5 w-3.5 ${checkingCloud ? 'animate-pulse' : ''}`} />
-                    <span>{checkingCloud ? 'جارٍ الفحص...' : 'فحص الحساب السحابي'}</span>
-                  </button>
-                  {!fbUser ? (
-                    <button
-                      type="button"
-                      onClick={() => void handleCloudGoogleSignIn()}
-                      className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-emerald-500 transition-colors"
-                    >
-                      ربط حساب Google المسؤول
-                    </button>
-                  ) : (
-                    <>
-                      {isCloudAdmin && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={syncingCloud}
-                            onClick={() => void handleCloudPushNow()}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-emerald-500 disabled:opacity-60"
-                          >
-                            <Upload className={`h-3.5 w-3.5 ${syncingCloud ? 'animate-pulse' : ''}`} />
-                            <span>{syncingCloud ? 'جارٍ الرفع...' : 'رفع ومزامنة الكل'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={pullingCloud}
-                            onClick={() => void handleCloudPullNow()}
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/30 bg-emerald-500/15 px-3.5 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-60"
-                          >
-                            <Download className={`h-3.5 w-3.5 ${pullingCloud ? 'animate-pulse' : ''}`} />
-                            <span>{pullingCloud ? 'جارٍ الاستيراد...' : 'استيراد من السحابة'}</span>
-                          </button>
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => void signOutFirebase()}
-                        className="rounded-xl border border-white/15 bg-white/8 px-3 py-2 text-xs font-bold text-slate-200 hover:bg-white/15"
-                      >
-                        فصل Google
-                      </button>
-                    </>
-                  )}
+                <button
+                  type="button"
+                  disabled={repairingBein || beinSummary?.running}
+                  onClick={() => void handleRunBeinRepair()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${repairingBein || beinSummary?.running ? 'animate-spin' : ''}`} />
+                  <span>{repairingBein || beinSummary?.running ? 'جارٍ الإصلاح...' : 'تشغيل فحص وإصلاح beIN الآن'}</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
+                <div className="rounded-lg border border-white/[0.08] bg-[#0B0D12] p-2.5">
+                  <div className="text-[11px] text-slate-400">إجمالي القنوات</div>
+                  <div className="mt-0.5 font-mono-num text-lg font-bold text-white">
+                    {beinSummary?.totalChannels ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-white/[0.08] bg-[#0B0D12] p-2.5">
+                  <div className="text-[11px] text-slate-400">قنوات جاهزة سريعة</div>
+                  <div className="mt-0.5 font-mono-num text-lg font-bold text-emerald-400">
+                    {beinSummary?.readyChannels ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-white/[0.08] bg-[#0B0D12] p-2.5">
+                  <div className="text-[11px] text-slate-400">روابط تم تصحيحها</div>
+                  <div className="mt-0.5 font-mono-num text-lg font-bold text-blue-400">
+                    {beinSummary?.repairedServersTotal ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-white/[0.08] bg-[#0B0D12] p-2.5">
+                  <div className="text-[11px] text-slate-400">متوسط الاستجابة</div>
+                  <div className="mt-0.5 font-mono-num text-lg font-bold text-amber-300">
+                    {beinSummary?.avgFastestLatencyMs ?? 0}ms
+                  </div>
                 </div>
               </div>
-              {cloudDiagnostic && !cloudError && (
-                <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
-                  {cloudDiagnostic}
+
+              {beinSummary && beinSummary.channels.length > 0 && (
+                <div className="max-h-56 overflow-y-auto rounded-lg border border-white/[0.08] bg-[#0B0D12] divide-y divide-white/[0.06]">
+                  {beinSummary.channels.slice(0, 12).map((ch) => (
+                    <div
+                      key={ch.channelId}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                    >
+                      <span className="font-semibold text-white truncate max-w-[200px]">{ch.name}</span>
+                      <div className="flex items-center gap-2 font-mono-num text-[11px]">
+                        <span className={ch.status === 'ready' ? 'text-emerald-400' : 'text-amber-300'}>
+                          {ch.healthyServers}/{ch.totalServers} سليم
+                        </span>
+                        <span className="text-slate-400">·</span>
+                        <span className="text-blue-300">{ch.fastestLatencyMs}ms</span>
+                        <span className="text-slate-400">·</span>
+                        <span className="rounded bg-white/[0.08] px-1.5 py-0.5 text-slate-200 uppercase">
+                          {ch.recommendedEngine}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
-              {cloudError && (
-                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
-                  {cloudError}
+            </div>
+
+            {/* Persistent Android X-API-Key Card */}
+            <div className="rounded-xl border border-blue-500/25 bg-[#12151C] p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-500/15 text-blue-400">
+                    <KeyRound className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold text-white">
+                      كود الربط الدائم لتطبيق الأندرويد (X-API-Key)
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      مفتاح ثابت ومحفوظ دائماً على الخادم — أرسله في الترويسة <span dir="ltr" className="font-mono text-slate-200">X-API-Key</span> لربط تطبيق Kotlin/Compose أو أي جهاز Android TV بالمنصة مباشرة.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={testingApiKey || !(apiKeyInfo?.xApiKey || config?.xApiKey)}
+                    onClick={() => void handleTestApiKey()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-60"
+                  >
+                    <Activity className={`h-3.5 w-3.5 ${testingApiKey ? 'animate-spin' : ''}`} />
+                    <span>{testingApiKey ? 'جارٍ الاختبار...' : 'اختبار الاتصال'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={regeneratingKey}
+                    onClick={() => void handleRegenerateApiKey()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.04] px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-white/[0.08] disabled:opacity-60"
+                  >
+                    <RotateCcw className={`h-3.5 w-3.5 ${regeneratingKey ? 'animate-spin' : ''}`} />
+                    <span>تجديد المفتاح</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="rounded-lg border border-white/[0.1] bg-[#0B0D12] p-3">
+                  <div className="text-[11px] text-slate-400 mb-1.5">قيمة الترويسة (X-API-Key)</div>
+                  <div className="flex items-center gap-2">
+                    <code
+                      dir="ltr"
+                      className="flex-1 truncate rounded bg-white/[0.05] px-2.5 py-1.5 font-mono text-xs text-emerald-300 select-all"
+                    >
+                      {apiKeyInfo?.xApiKey || config?.xApiKey || 'جارٍ التحميل...'}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyText(apiKeyInfo?.xApiKey || config?.xApiKey || '', 'key')}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/15 bg-white/[0.06] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-white/[0.12]"
+                    >
+                      {copiedField === 'key' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                      <span>{copiedField === 'key' ? 'نُسخ' : 'نسخ'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-white/[0.1] bg-[#0B0D12] p-3">
+                  <div className="text-[11px] text-slate-400 mb-1.5 flex items-center gap-1.5">
+                    <Link2 className="h-3 w-3" />
+                    <span>عنوان الخادم لتطبيق الأندرويد (APP_URL)</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <code
+                      dir="ltr"
+                      className="flex-1 truncate rounded bg-white/[0.05] px-2.5 py-1.5 font-mono text-xs text-blue-300 select-all"
+                    >
+                      {apiKeyInfo?.baseUrl || (typeof window !== 'undefined' ? window.location.origin : '')}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopyText(
+                          apiKeyInfo?.baseUrl || (typeof window !== 'undefined' ? window.location.origin : ''),
+                          'url'
+                        )
+                      }
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/15 bg-white/[0.06] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-white/[0.12]"
+                    >
+                      {copiedField === 'url' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                      <span>{copiedField === 'url' ? 'نُسخ' : 'نسخ'}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {apiTestResult && (
+                <div
+                  className={`rounded-lg border px-3 py-2 text-xs font-semibold ${
+                    apiTestResult.ok
+                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                      : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                  }`}
+                >
+                  {apiTestResult.text}
                 </div>
               )}
+
+              <div className="rounded-lg border border-white/[0.08] bg-[#0B0D12] p-3">
+                <div className="text-[11px] text-slate-400 mb-2">نقاط النهاية المتاحة لتطبيق الأندرويد (Android API v1)</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5" dir="ltr">
+                  {Object.entries(
+                    apiKeyInfo?.endpoints || {
+                      bootstrap: '/api/v1/android/bootstrap',
+                      topics: '/api/v1/android/topics',
+                      channels: '/api/v1/android/channels?topic=bein_sport',
+                      bein: '/api/v1/android/bein',
+                      streams: '/api/v1/android/channel/{channelId}/streams',
+                    }
+                  ).map(([name, path]) => (
+                    <div
+                      key={name}
+                      className="flex items-center justify-between gap-2 rounded bg-white/[0.04] px-2.5 py-1.5 font-mono text-[11px]"
+                    >
+                      <span className="text-slate-400 uppercase">{name}</span>
+                      <span className="text-slate-200 truncate">{path}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
 
             {/* Best-Player Auto Optimizer Script Card */}
@@ -2237,7 +2187,7 @@ export function AdminPanel({ onExit, onConfigUpdated }: AdminPanelProps) {
                     onChange={(e) =>
                       setConfig({
                         ...config,
-                        syncIntervalSeconds: Number.parseInt(e.target.value || '45', 10),
+                        syncIntervalSeconds: Number.parseInt(e.target.value || '20', 10),
                       })
                     }
                     className="w-full rounded-xl border border-white/12 bg-[#080910] px-3.5 py-2.5 font-mono-num text-sm text-white"

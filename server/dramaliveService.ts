@@ -378,6 +378,9 @@ function detectFormat(url: string, mediatype?: string, agent?: string): StreamSo
     lowerUrl.includes('youtube.com/') ||
     lowerUrl.includes('youtu.be/') ||
     lowerUrl.includes('/player/v3/web.html') ||
+    lowerUrl.includes('/pages/') ||
+    /\.html?(\?|#|$)/i.test(lowerUrl) ||
+    /\.php(\?|#|$)/i.test(lowerUrl) ||
     lowerAgent === 'web-player' ||
     lowerAgent === 'double_redirect'
   ) {
@@ -807,6 +810,23 @@ async function resolveAndProbeSources(source: StreamSource): Promise<StreamSourc
     );
     const bodyUpper = probe.text.trimStart().slice(0, 200).toUpperCase();
     const okStatus = probe.statusCode >= 200 && probe.statusCode < 300;
+    const isHtmlPage =
+      probe.contentType.includes('text/html') ||
+      bodyUpper.startsWith('<!DOCTYPE') ||
+      bodyUpper.startsWith('<HTML') ||
+      bodyUpper.includes('<IFRAME');
+
+    if (okStatus && isHtmlPage && candidate.format !== 'dash') {
+      return [
+        {
+          ...candidate,
+          format: 'iframe',
+          proxiedUrl: candidate.url,
+          status: 'embed',
+        },
+      ];
+    }
+
     const validContent =
       candidate.format === 'hls'
         ? bodyUpper.includes('#EXTM3U')

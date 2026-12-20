@@ -1,4 +1,5 @@
-import type { BroadcastChannel, StreamSource } from '../src/types/broadcast.ts';
+import type { BroadcastChannel, PlayerEngineId, StreamSource } from '../src/types/broadcast.ts';
+import { getCompatibleEngines } from '../src/utils/playerEngines.ts';
 
 export interface ProbeResult {
   latencyMs: number;
@@ -30,6 +31,67 @@ function sourceTier(source: StreamSource): number {
   if (source.status === 'verified') return 0;
   if (source.status === 'embed') return 1;
   return 2;
+}
+
+export function extractOriginHost(rawUrl: string): string {
+  if (!rawUrl) return '';
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+export function getWorkingEnginesForSource(
+  source: StreamSource,
+  isRadioOrAudio = false
+): PlayerEngineId[] {
+  return getCompatibleEngines(source, isRadioOrAudio);
+}
+
+/**
+ * Enriches every server with:
+ * - originHost (CDN/origin hostname)
+ * - isIndependentHost (true for the fastest server from each unique origin host)
+ * - compatibleEngines (ALL working players/engines for that specific server)
+ * - recommendedEngine (fastest compatible engine for that server)
+ * Also promotes independent healthy hosts ahead of duplicate-host backups
+ * so failover always jumps to a genuinely independent server first.
+ */
+export function enrichSourcesWithDiversityAndEngines(
+  sources: StreamSource[],
+  isRadioOrAudio = false
+): StreamSource[] {
+  const seenHosts = new Set<string>();
+  const primaryIndependent: StreamSource[] = [];
+  const sameHostBackups: StreamSource[] = [];
+
+  for (const raw of sources) {
+    const host = extractOriginHost(raw.url);
+    const engines = getWorkingEnginesForSource(raw, isRadioOrAudio);
+    const recommended = engines[0] || (raw.format === 'iframe' ? 'embed' : 'hlsjs');
+    const isIndependent = host ? !seenHosts.has(host) : true;
+    if (host && isIndependent) {
+      seenHosts.add(host);
+    }
+
+    const enriched: StreamSource = {
+      ...raw,
+      originHost: host || raw.originHost || '',
+      isIndependentHost: isIndependent,
+      compatibleEngines: engines,
+      recommendedEngine: raw.recommendedEngine || recommended,
+    };
+
+    if (isIndependent) {
+      primaryIndependent.push(enriched);
+    } else {
+      sameHostBackups.push(enriched);
+    }
+  }
+
+  return [...primaryIndependent, ...sameHostBackups];
 }
 
 /**
@@ -88,7 +150,9 @@ export function rankSourcesByLatency(
     return a.originalIndex - b.originalIndex;
   });
 
-  return enriched.map(({ source }, idx) => {
+  const diverse = enrichSourcesWithDiversityAndEngines(enriched.map(({ source }) => source));
+
+  return diverse.map((source, idx) => {
     const baseTag = source.tag || source.qualityTag || source.format.toUpperCase();
     const cleaned = source.label.replace(/^سيرفر\s+\d+\s*·\s*/, '');
     return {

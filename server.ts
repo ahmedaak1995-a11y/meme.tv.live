@@ -10,6 +10,13 @@ import {
   guaranteeBatchFastPlay,
   type GuaranteeBatchSummary,
 } from './server/fastPlayGuarantor.ts';
+import { beinRepairEngine } from './server/beinRepairEngine.ts';
+import {
+  clearOfficialPlayerCache,
+  pickFastestFirstPlayIndex,
+  pickOfficialPlayerUrl,
+  resolveOfficialPlayerBundle,
+} from './server/officialPlayerFetcher.ts';
 import { optimizeChannelsBestPlayers } from './server/playerOptimizer.ts';
 import { handleLogoProxy, handleStreamProxy } from './server/proxy.ts';
 import type { BroadcastKind } from './src/types/broadcast.ts';
@@ -58,6 +65,29 @@ function requireAdmin(req: Request, res: Response, next: NextFunction): void {
     return;
   }
   res.locals.adminUser = check.username;
+  next();
+}
+
+const EXCLUDED_TOPIC_IDS = new Set(['live_matches']);
+
+function requireAndroidApiKey(req: Request, res: Response, next: NextFunction): void {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-API-Key, Authorization');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  const headerKey = req.header('x-api-key');
+  const queryKey = typeof req.query.apiKey === 'string' ? req.query.apiKey : undefined;
+  const candidate = (headerKey || queryKey || '').trim();
+  if (!adminStore.verifyXApiKey(candidate)) {
+    res.status(401).json({
+      ok: false,
+      error: 'مفتاح X-API-Key غير صالح أو مفقود',
+    });
+    return;
+  }
   next();
 }
 
@@ -113,11 +143,12 @@ async function createApp() {
       }
       await dramaLiveService.ensureSettings(force);
       await dramaLiveService.ensureActivated(fgCode);
-      const [tvTopics, radioTopics, status] = await Promise.all([
+      const [rawTvTopics, radioTopics, status] = await Promise.all([
         dramaLiveService.getTopics('tv', fgCode, lang, force),
         dramaLiveService.getTopics('radio', fgCode, lang, force),
         dramaLiveService.getStatus(fgCode),
       ]);
+      const tvTopics = rawTvTopics.filter((t) => !EXCLUDED_TOPIC_IDS.has(t.id));
 
       res.json({ status, tvTopics, radioTopics });
     } catch (err) {
@@ -134,7 +165,8 @@ async function createApp() {
       const lang = parseLang(req.query.lang);
       const refresh = req.query.refresh === '1';
 
-      const topics = await dramaLiveService.getTopics(type, fgCode, lang, refresh);
+      const rawTopics = await dramaLiveService.getTopics(type, fgCode, lang, refresh);
+      const topics = rawTopics.filter((t) => !EXCLUDED_TOPIC_IDS.has(t.id));
       res.json({ topics, fgCode, type, updatedAt: new Date().toISOString() });
     } catch (err) {
       res.status(502).json({
@@ -248,6 +280,8 @@ async function createApp() {
           ];
           res.json({
             sources: merged,
+            officialPlayerUrl: pickOfficialPlayerUrl(merged),
+            primarySourceIndex: pickFastestFirstPlayIndex(merged),
             preferredEngine: adminStore.getChannelOverride(channelId)?.preferredEngine,
             updatedAt: new Date().toISOString(),
             cached: true,
@@ -268,6 +302,8 @@ async function createApp() {
       res.json({
         ...payload,
         sources: rankedSources,
+        officialPlayerUrl: pickOfficialPlayerUrl(rankedSources),
+        primarySourceIndex: pickFastestFirstPlayIndex(rankedSources),
         ...(payload.channel
           ? { channel: adminStore.applyOverrideToChannel({ ...payload.channel, sources: rankedSources }) }
           : {}),
@@ -277,6 +313,138 @@ async function createApp() {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'تعذر جلب سيرفرات القناة',
       });
+    }
+  });
+
+  app.get('/api/channel/:id/official-player', async (req, res) => {
+    try {
+      const channelId = String(req.params.id || '').trim();
+      if (!channelId || channelId.length > 120) {
+        res.status(400).json({ error: 'معرف القناة غير صالح' });
+        return;
+      }
+      const type = parseKind(req.query.type);
+      const fgCode = parseFgCode(req.query.fgCode);
+      const lang = parseLang(req.query.lang);
+      const refresh = req.query.refresh === '1';
+
+      const bundle = await resolveOfficialPlayerBundle(channelId, type, fgCode, lang, refresh);
+      res.json(bundle);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'تعذر جلب المشغل الرئيسي من المصدر',
+      });
+    }
+  });
+
+  app.get('/api/bein/status', (_req, res) => {
+    res.json({ summary: beinRepairEngine.getSummary() });
+  });
+
+  // Real Android App REST API v1 — Authenticated via persistent X-API-Key header
+  app.options('/api/v1/android/*', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-API-Key, Authorization');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.status(204).end();
+  });
+
+  app.get('/api/v1/android/bootstrap', requireAndroidApiKey, async (req, res) => {
+    try {
+      const fgCode = parseFgCode(req.query.fgCode);
+      const cfg = adminStore.getPublicConfig();
+      const [rawTvTopics, radioTopics, beinChannels] = await Promise.all([
+        dramaLiveService.getTopics('tv', fgCode, 'ar', false),
+        dramaLiveService.getTopics('radio', fgCode, 'ar', false),
+        dramaLiveService.getChannelsByTopic('bein_sport', 'tv', fgCode, 'ar', false),
+      ]);
+      const tvTopics = rawTvTopics.filter((t) => !EXCLUDED_TOPIC_IDS.has(t.id));
+      res.json({
+        ok: true,
+        app: {
+          siteName: cfg.siteName,
+          siteBrandTag: cfg.siteBrandTag,
+          copyrightText: cfg.copyrightText,
+          logoUrl: cfg.logoUrl,
+          defaultEngine: cfg.defaultEngine,
+          fgCode,
+        },
+        tvTopics,
+        radioTopics,
+        beinChannels: adminStore.applyOverridesToChannels(beinChannels),
+        beinRepair: beinRepairEngine.getSummary(),
+        serverTime: new Date().toISOString(),
+      });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'تعذر تحميل بيانات التطبيق',
+      });
+    }
+  });
+
+  app.get('/api/v1/android/topics', requireAndroidApiKey, async (req, res) => {
+    try {
+      const type = parseKind(req.query.type);
+      const fgCode = parseFgCode(req.query.fgCode);
+      const raw = await dramaLiveService.getTopics(type, fgCode, 'ar', req.query.refresh === '1');
+      res.json({
+        ok: true,
+        topics: raw.filter((t) => !EXCLUDED_TOPIC_IDS.has(t.id)),
+      });
+    } catch (err) {
+      res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'فشل جلب الباقات' });
+    }
+  });
+
+  app.get('/api/v1/android/channels', requireAndroidApiKey, async (req, res) => {
+    try {
+      const topic = typeof req.query.topic === 'string' && req.query.topic.trim()
+        ? req.query.topic.trim()
+        : 'bein_sport';
+      const type = parseKind(req.query.type);
+      const fgCode = parseFgCode(req.query.fgCode);
+      const custom = adminStore.getCustomChannelsForTopic(topic, type);
+      const upstream = await dramaLiveService.getChannelsByTopic(topic, type, fgCode, 'ar', req.query.refresh === '1');
+      res.json({
+        ok: true,
+        topic,
+        channels: adminStore.applyOverridesToChannels([...custom, ...upstream]),
+      });
+    } catch (err) {
+      res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'فشل جلب القنوات' });
+    }
+  });
+
+  app.get('/api/v1/android/bein', requireAndroidApiKey, async (req, res) => {
+    try {
+      const fgCode = parseFgCode(req.query.fgCode);
+      const channels = await dramaLiveService.getChannelsByTopic('bein_sport', 'tv', fgCode, 'ar', req.query.refresh === '1');
+      const enriched = adminStore.applyOverridesToChannels(channels).map((ch) => {
+        const repaired = beinRepairEngine.getRepairedStreams(ch.id);
+        return repaired && repaired.length > 0
+          ? { ...ch, sources: repaired }
+          : ch;
+      });
+      res.json({
+        ok: true,
+        channels: enriched,
+        repairSummary: beinRepairEngine.getSummary(),
+      });
+    } catch (err) {
+      res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'فشل جلب قنوات beIN Sports' });
+    }
+  });
+
+  app.get('/api/v1/android/channel/:id/streams', requireAndroidApiKey, async (req, res) => {
+    try {
+      const channelId = String(req.params.id || '').trim();
+      const type = parseKind(req.query.type);
+      const fgCode = parseFgCode(req.query.fgCode);
+      const bundle = await resolveOfficialPlayerBundle(channelId, type, fgCode, 'ar', req.query.refresh === '1');
+      res.json({ ok: true, ...bundle });
+    } catch (err) {
+      res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'فشل جلب سيرفرات القناة' });
     }
   });
 
@@ -722,49 +890,44 @@ async function createApp() {
     }
   });
 
-  app.post('/api/admin/cloud-pull', requireAdmin, (req, res) => {
+  app.post('/api/admin/bein/repair', requireAdmin, async (_req, res) => {
     try {
-      const body = (req.body || {}) as {
-        config?: Partial<PublicSiteConfig>;
-        customChannels?: CustomChannelEntry[];
-        channelOverrides?: Record<string, ChannelOverrideEntry>;
-        extraServers?: Record<string, ExtraServerEntry[]>;
-      };
-      const prevFg = adminStore.getEffectiveFgCode();
-      const prevInterval = adminStore.getPublicConfig().syncIntervalSeconds;
-
-      if (body.config && typeof body.config === 'object') {
-        adminStore.updateConfig(body.config);
-      }
-      if (Array.isArray(body.customChannels)) {
-        adminStore.replaceAllCustomChannels(body.customChannels);
-      }
-      if (body.channelOverrides && typeof body.channelOverrides === 'object') {
-        adminStore.replaceAllChannelOverrides(body.channelOverrides);
-      }
-      if (body.extraServers && typeof body.extraServers === 'object') {
-        adminStore.replaceAllExtraServers(body.extraServers);
-        dramaLiveService.clearCaches();
-      }
-
-      const updated = adminStore.getAdminConfig();
-      if (updated.fgCode !== prevFg) {
-        dramaLiveService.clearCaches();
-      }
-      if (updated.syncIntervalSeconds !== prevInterval) {
-        silentCrawler.startScheduler();
-      }
-      res.json({ ok: true, config: updated });
+      const summary = await beinRepairEngine.runRepair(true);
+      res.json({ ok: true, summary, config: adminStore.getAdminConfig() });
     } catch (err) {
-      res.status(400).json({
-        error: err instanceof Error ? err.message : 'تعذر استيراد البيانات من السحابة',
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'تعذر تشغيل سكريبت إصلاح قنوات beIN Sports',
       });
     }
+  });
+
+  app.get('/api/admin/api-key', requireAdmin, (req, res) => {
+    const proto = req.header('x-forwarded-proto') || req.protocol || 'https';
+    const host = req.header('x-forwarded-host') || req.get('host') || 'localhost:3000';
+    res.json({
+      ok: true,
+      xApiKey: adminStore.getXApiKey(),
+      baseUrl: `${proto}://${host}`,
+      headerName: 'X-API-Key',
+      endpoints: {
+        bootstrap: '/api/v1/android/bootstrap',
+        topics: '/api/v1/android/topics',
+        channels: '/api/v1/android/channels?topic=bein_sport',
+        bein: '/api/v1/android/bein',
+        streams: '/api/v1/android/channel/{channelId}/streams',
+      },
+    });
+  });
+
+  app.post('/api/admin/api-key/regenerate', requireAdmin, (_req, res) => {
+    const xApiKey = adminStore.regenerateXApiKey();
+    res.json({ ok: true, xApiKey });
   });
 
   app.post('/api/admin/cache/clear', requireAdmin, (_req, res) => {
     dramaLiveService.clearCaches();
     fastStreamScanner.clear();
+    clearOfficialPlayerCache();
     res.json({ ok: true, message: 'تم مسح الذاكرة المؤقتة بنجاح' });
   });
 
@@ -818,6 +981,7 @@ async function createApp() {
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`MEMI TV server listening on http://0.0.0.0:${PORT}`);
     silentCrawler.startScheduler();
+    beinRepairEngine.startScheduler();
   });
 }
 

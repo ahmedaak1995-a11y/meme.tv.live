@@ -48,6 +48,10 @@ export interface StreamSource {
   latencyMs?: number;
   probeHealthy?: boolean;
   probedAt?: string;
+  originHost?: string;
+  isIndependentHost?: boolean;
+  compatibleEngines?: PlayerEngineId[];
+  recommendedEngine?: PlayerEngineId;
 }
 
 export interface BroadcastChannel {
@@ -66,6 +70,8 @@ export interface BroadcastChannel {
 export interface ChannelStreamsPayload {
   channel?: BroadcastChannel;
   sources: StreamSource[];
+  officialPlayerUrl?: string | null;
+  primarySourceIndex?: number;
   updatedAt: string;
   cached?: boolean;
 }

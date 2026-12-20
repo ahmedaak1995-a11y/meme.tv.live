@@ -92,7 +92,8 @@ class SilentFirecrawlCrawler {
 
   private streamsIndex = new Map<string, StreamSource[]>();
   private timer: ReturnType<typeof setInterval> | null = null;
-  private activeIntervalSec = 45;
+  private activeIntervalSec = 20;
+  private topicCursor = 0;
 
   constructor() {
     this.loadSnapshot();
@@ -203,11 +204,21 @@ class SilentFirecrawlCrawler {
       this.snapshot.radioTopicsCount = radioTopics.length;
       this.addLog(`تم تحديث ${tvTopics.length} باقة تلفزيون و${radioTopics.length} باقة إذاعة`);
 
-      // 3. Crawl priority topics (beIN Sports + Entertainment + Matches + Sports + Hot)
+      // 3. Crawl priority topics + rotating slice of ALL remaining topics so full catalog stays fresh
       this.snapshot.phase = 'channels';
-      const targetTopics = Array.from(
-        new Set([...PRIORITY_CRAWL_TOPICS, cfg.defaultTopicId, ...cfg.pinnedTopicIds].filter(Boolean))
+      const prioritySet = new Set(
+        [...PRIORITY_CRAWL_TOPICS, cfg.defaultTopicId, ...cfg.pinnedTopicIds].filter(Boolean)
       );
+      const remainingTvTopics = tvTopics
+        .map((t) => t.id)
+        .filter((id) => id && !prioritySet.has(id));
+      const rotatingTopics: string[] = [];
+      for (let i = 0; i < Math.min(4, remainingTvTopics.length); i++) {
+        rotatingTopics.push(remainingTvTopics[(this.topicCursor + i) % remainingTvTopics.length]);
+      }
+      this.topicCursor = (this.topicCursor + 4) % Math.max(1, remainingTvTopics.length);
+
+      const targetTopics = Array.from(new Set([...prioritySet, ...rotatingTopics]));
 
       const channelMap = new Map<string, BroadcastChannel>();
       await Promise.all(
@@ -224,8 +235,8 @@ class SilentFirecrawlCrawler {
           }
         })
       );
-      this.snapshot.channelsIndexed = channelMap.size;
-      this.addLog(`تم فهرسة ${channelMap.size} قناة مباشرة ضمن الباقات الرئيسية`);
+      this.snapshot.channelsIndexed = Math.max(this.snapshot.channelsIndexed, channelMap.size);
+      this.addLog(`تم تحديث ${targetTopics.length} باقة وفهرسة ${channelMap.size} قناة مباشرة`);
 
       // 4. Silently resolve ALL servers per priority channel in small bounded batches (fast, zero hammering)
       this.snapshot.phase = 'servers';
@@ -292,7 +303,7 @@ class SilentFirecrawlCrawler {
   }
 
   startScheduler(): void {
-    const intervalSec = Math.max(20, Math.min(600, adminStore.getPublicConfig().syncIntervalSeconds || 45));
+    const intervalSec = Math.max(20, Math.min(600, adminStore.getPublicConfig().syncIntervalSeconds || 20));
     this.activeIntervalSec = intervalSec;
     if (this.timer) {
       clearInterval(this.timer);
@@ -301,7 +312,7 @@ class SilentFirecrawlCrawler {
     void this.runFullCrawl(false);
 
     this.timer = setInterval(() => {
-      const latestSec = Math.max(20, Math.min(600, adminStore.getPublicConfig().syncIntervalSeconds || 45));
+      const latestSec = Math.max(20, Math.min(600, adminStore.getPublicConfig().syncIntervalSeconds || 20));
       if (latestSec !== this.activeIntervalSec) {
         this.startScheduler();
         return;

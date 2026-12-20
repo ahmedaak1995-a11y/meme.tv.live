@@ -50,6 +50,10 @@ import {
   pickFastestBackupSourceIndex,
 } from '../utils/streamWatchdog';
 import { getPlatformProfile } from '../utils/platformAdapter';
+import {
+  computeNextSmoothQualityStep,
+  pickFastStartLevelIndex,
+} from '../utils/qualityRamp';
 import { evaluateOverlayCues, evaluateWatermarkSchedule } from '../utils/watermarkSchedule';
 
 interface QualityOption {
@@ -83,6 +87,7 @@ interface VideoStageProps {
   onToggleFavorite: (channelId: string) => void;
   onFatalStreamError?: () => void;
   onBackToHome?: () => void;
+  officialPlayerUrl?: string | null;
   siteConfig?: PublicSiteConfig;
 }
 
@@ -291,6 +296,7 @@ export function VideoStage({
   onToggleFavorite,
   onFatalStreamError,
   onBackToHome,
+  officialPlayerUrl = null,
   siteConfig,
 }: VideoStageProps) {
   const stageShellRef = useRef<HTMLElement>(null);
@@ -671,16 +677,28 @@ export function VideoStage({
   const isRadioOrAudio =
     channel?.type === 'radio' || activeSource?.format === 'audio';
 
-  const compatibleEngines = useMemo(
-    () => getCompatibleEngines(activeSource, isRadioOrAudio),
-    [activeSource, isRadioOrAudio]
-  );
+  const compatibleEngines = useMemo<ConcretePlayerEngine[]>(() => {
+    const local = getCompatibleEngines(activeSource, isRadioOrAudio);
+    const serverProvided = (activeSource?.compatibleEngines || []).filter(
+      (eng): eng is ConcretePlayerEngine => eng !== 'auto'
+    );
+    if (serverProvided.length === 0) return local;
+    const merged = new Set<ConcretePlayerEngine>([...serverProvided, ...local]);
+    return Array.from(merged);
+  }, [activeSource, isRadioOrAudio]);
 
   // Determine initial engine whenever channel, stream identity, or preferredEngine changes
   useEffect(() => {
+    const serverRecommended =
+      activeSource?.recommendedEngine && activeSource.recommendedEngine !== 'auto'
+        ? activeSource.recommendedEngine
+        : undefined;
     const channelOptimal =
-      preferredEngine === 'auto' && channel?.preferredEngine && channel.preferredEngine !== 'auto'
-        ? channel.preferredEngine
+      preferredEngine === 'auto'
+        ? serverRecommended ||
+          (channel?.preferredEngine && channel.preferredEngine !== 'auto'
+            ? channel.preferredEngine
+            : preferredEngine)
         : preferredEngine;
     const initial = resolveInitialEngine(channelOptimal, activeSource, isRadioOrAudio);
     if (initial) {
@@ -719,9 +737,10 @@ export function VideoStage({
     });
   }, [channel?.id]);
 
+  const effectiveOfficialPlayerUrl = activeSource?.officialPlayerUrl || officialPlayerUrl || null;
   const useClapprEngine = Boolean(channel && activeSource && activeEngine === 'clappr');
   const useWebPlayerEngine = Boolean(
-    channel && activeSource && activeEngine === 'webplayer' && activeSource.officialPlayerUrl
+    channel && activeEngine === 'webplayer' && effectiveOfficialPlayerUrl
   );
   const useEmbedEngine = Boolean(channel && activeSource && activeEngine === 'embed');
   const useIframeSurface = useClapprEngine || useWebPlayerEngine || useEmbedEngine;
@@ -1120,8 +1139,11 @@ export function VideoStage({
           const shakaConfig: Record<string, unknown> = {
             abr: {
               enabled: true,
-              defaultBandwidthEstimate: 12_000_000,
-              switchInterval: 1.5,
+              // Start light for instant playback, then smoothly escalate to HD/FHD/4K
+              defaultBandwidthEstimate: smartAbrEnabled ? 900_000 : 12_000_000,
+              switchInterval: 1.8,
+              bandwidthUpgradeTarget: 0.78,
+              bandwidthDowngradeTarget: 0.92,
             },
             streaming: {
               bufferingGoal: 12,
@@ -1234,9 +1256,9 @@ export function VideoStage({
             maxBufferHole: 0.5,
             highBufferWatchdogPeriod: 2,
             nudgeMaxRetry: 4,
-            abrEwmaDefaultEstimate: 14_000_000,
-            abrBandWidthFactor: 0.9,
-            abrBandWidthUpFactor: 0.78,
+            abrEwmaDefaultEstimate: smartAbrEnabled ? 900_000 : 14_000_000,
+            abrBandWidthFactor: 0.88,
+            abrBandWidthUpFactor: 0.76,
             manifestLoadingTimeOut: 7000,
             manifestLoadingMaxRetry: 3,
             manifestLoadingRetryDelay: 350,
@@ -1271,11 +1293,28 @@ export function VideoStage({
               });
             setQualities(sortedOpts);
 
-            // Start at the highest resolution variant immediately
+            // Progressive low-to-high fast start: open immediately on the lightweight rung,
+            // then seamlessly step up to HD/FHD/4K via nextLevel as buffer & throughput confirm
             if (sortedOpts.length > 0) {
-              hls.startLevel = sortedOpts[0].id;
-              if (sortedOpts[0].height) {
-                setLiveResolutionHeight(sortedOpts[0].height);
+              if (smartAbrEnabled && selectedQuality === -1) {
+                const startLevels = (data.levels || []).map((lvl, idx) => ({
+                  index: idx,
+                  height: lvl.height || 0,
+                  bitrate: lvl.bitrate || 0,
+                }));
+                const fastIdx = pickFastStartLevelIndex(startLevels);
+                if (fastIdx >= 0) {
+                  hls.startLevel = fastIdx;
+                  const chosen = data.levels?.[fastIdx];
+                  if (chosen?.height) {
+                    setLiveResolutionHeight(chosen.height);
+                  }
+                }
+              } else {
+                hls.startLevel = sortedOpts[0].id;
+                if (sortedOpts[0].height) {
+                  setLiveResolutionHeight(sortedOpts[0].height);
+                }
               }
             }
             setIsBuffering(false);
@@ -1313,19 +1352,53 @@ export function VideoStage({
               const mbps = (loadedBytes * 8) / (loadingMs * 1000);
               lastThroughputMbpsRef.current = mbps;
               if (!smartAbrEnabled || selectedQuality !== -1) return;
-              if (mbps < 1.1) {
-                stepDownQuality('سرعة شبكة منخفضة', 360);
-              } else if (mbps < 2.2) {
-                stepDownQuality('سرعة شبكة محدودة', 480);
-              } else if (mbps < 4.5 && (liveResolutionHeight >= 1080 || adaptiveCapHeight === 0)) {
-                stepDownQuality('تكيّف مع سرعة الشبكة', 720);
-              } else if (mbps > 7.5) {
+
+              const levelInfos = (hls.levels || []).map((lvl, idx) => ({
+                index: idx,
+                height: lvl.height || 0,
+                bitrate: lvl.bitrate || 0,
+              }));
+              const bufAhead = computeBufferAheadSec(video.buffered, video.currentTime);
+              const currentLevelIdx =
+                hls.nextLevel >= 0 ? hls.nextLevel : hls.currentLevel >= 0 ? hls.currentLevel : 0;
+
+              if (mbps >= 1.4 && bufAhead >= 2.5) {
                 goodSamplesRef.current += 1;
-                if (goodSamplesRef.current >= 6 && adaptiveCapHeight > 0) {
-                  goodSamplesRef.current = 0;
+              } else {
+                goodSamplesRef.current = 0;
+              }
+
+              const step = computeNextSmoothQualityStep({
+                levels: levelInfos,
+                currentIndex: currentLevelIdx,
+                throughputMbps: mbps,
+                bufferAheadSec: bufAhead,
+                stableSamples: goodSamplesRef.current,
+                maxAllowedHeight: configuredCapHeight,
+              });
+
+              if (step.direction === 'up' && step.targetIndex !== currentLevelIdx) {
+                // Non-interrupting seamless segment-boundary upgrade
+                hls.nextLevel = step.targetIndex;
+                goodSamplesRef.current = 0;
+                if (adaptiveCapHeight > 0 && step.targetHeight > adaptiveCapHeight) {
                   setAdaptiveCapHeight(0);
-                  setAbrNotice(null);
                 }
+                setAbrNotice(step.reason);
+              } else if (step.direction === 'down' && step.targetIndex !== currentLevelIdx) {
+                // Non-interrupting seamless segment-boundary downgrade to prevent buffering
+                hls.nextLevel = step.targetIndex;
+                goodSamplesRef.current = 0;
+                if (step.targetHeight > 0) {
+                  setAdaptiveCapHeight(step.targetHeight);
+                }
+                setAbrNotice(step.reason);
+              } else if (mbps < 1.1) {
+                stepDownQuality('سرعة شبكة منخفضة', 360);
+              } else if (mbps > 7.5 && goodSamplesRef.current >= 5 && adaptiveCapHeight > 0) {
+                goodSamplesRef.current = 0;
+                setAdaptiveCapHeight(0);
+                setAbrNotice(null);
               }
             }
           });
@@ -1536,22 +1609,22 @@ export function VideoStage({
       id="broadcast-stage"
       onPointerMove={revealControlsTemporarily}
       onPointerDown={revealControlsTemporarily}
-      className={`overflow-hidden ${template.stageBg} border-y sm:border ${template.borderClass} shadow-2xl shadow-black/60 ${
-        isFullscreen ? 'flex h-screen w-screen flex-col' : 'sm:rounded-2xl'
+      className={`overflow-hidden ${template.stageBg} border-y sm:border ${template.borderClass} ${
+        isFullscreen ? 'flex h-screen w-screen flex-col' : 'sm:rounded-lg'
       }`}
     >
-      {/* Smart TV Top Control Strip: Optional Back to TV Home + Numbered Server Buttons + Channel Tools */}
+      {/* Flat Top Control Strip: Back + Channel Title + Quick Tools */}
       {showTopBar && (
-      <div className={`flex flex-col gap-2 ${template.surfaceBg} px-3 py-2 border-b ${template.borderClass} lg:flex-row lg:items-center lg:justify-between`}>
-        <div className="flex w-full min-w-0 items-center gap-2 lg:w-auto lg:flex-1">
+      <div className={`flex flex-wrap items-center justify-between gap-2 ${template.surfaceBg} px-3 py-2 border-b ${template.borderClass}`}>
+        <div className="flex min-w-0 items-center gap-2">
           {onBackToHome && (
             <button
               type="button"
               onClick={onBackToHome}
               aria-label="العودة للرئيسية"
-              className="flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-white/8 px-3 text-xs font-bold text-slate-100 hover:bg-white/15 transition-colors"
+              className="flex h-9 shrink-0 items-center gap-1.5 rounded-md border border-white/[0.08] bg-[#161922] px-3 text-xs font-medium text-slate-100 hover:bg-[#1E222E] transition-colors"
             >
-              <ArrowRight className="h-4 w-4" />
+              <ArrowRight className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">الرئيسية</span>
             </button>
           )}
@@ -1561,58 +1634,24 @@ export function VideoStage({
             disabled={!channel}
             aria-label="تحديث السيرفرات"
             title="تحديث السيرفرات من المصدر"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/8 text-slate-200 hover:bg-white/15 hover:text-white disabled:opacity-40 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-white/[0.08] bg-[#161922] text-slate-200 hover:bg-[#1E222E] hover:text-white disabled:opacity-40 transition-colors"
           >
             <RefreshCw
-              className={`h-4 w-4 ${loadingStreams ? `animate-spin ${accent.text}` : ''}`}
+              className={`h-3.5 w-3.5 ${loadingStreams ? `animate-spin ${accent.text}` : ''}`}
             />
           </button>
 
-          <div
-            aria-label="سيرفرات القناة"
-            className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5 scrollbar-none"
-          >
-            {sources.length === 0 && channel ? (
-              <span className="text-xs text-slate-400 whitespace-nowrap">
-                {loadingStreams ? 'جارٍ جلب السيرفرات...' : 'السيرفر الرئيسي'}
+          {channel && (
+            <div className="flex items-center gap-2 px-1 text-xs min-w-0">
+              <span className="max-w-[200px] sm:max-w-[300px] truncate font-display text-sm font-bold text-white">
+                {channel.name}
               </span>
-            ) : (
-              sources.map((src, idx) => {
-                const selected = idx === activeSourceIndex;
-                const tag = getShortServerTag(src);
-                const statusColor =
-                  src.status === 'verified'
-                    ? 'bg-emerald-400'
-                    : src.status === 'embed'
-                      ? 'bg-violet-400'
-                      : 'bg-slate-500';
-                return (
-                  <button
-                    key={`${src.id}_${idx}`}
-                    type="button"
-                    data-server-btn="true"
-                    title={`${src.label}${src.qualityTag ? ` · ${src.qualityTag}` : ''}`}
-                    onClick={() => onSelectSource(idx)}
-                    className={`ui-moment-btn flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border pl-3 pr-1.5 py-1 text-xs font-bold transition-all duration-150 min-h-[38px] focus:outline-none focus-visible:ring-2 ${accent.ring} focus-visible:scale-[1.03] ${
-                      selected
-                        ? `${accent.border} ${accent.solidBg} text-white shadow-md shadow-black/60`
-                        : 'border-white/12 bg-white/6 text-slate-200 hover:border-white/30 hover:bg-white/12 hover:text-white'
-                    }`}
-                  >
-                    <span
-                      className={`flex h-6 w-6 items-center justify-center rounded-full font-mono-num text-[11px] font-bold ${
-                        selected ? 'bg-white text-violet-900' : 'bg-[#1D1F33] text-slate-100'
-                      }`}
-                    >
-                      {idx + 1}
-                    </span>
-                    <span className="text-[11px] tracking-wide">{tag}</span>
-                    <span className={`h-1.5 w-1.5 rounded-full ${statusColor}`} aria-hidden="true" />
-                  </button>
-                );
-              })
-            )}
-          </div>
+              <span className="text-slate-600 hidden sm:inline" aria-hidden="true">·</span>
+              <span className="text-[11px] text-slate-400 font-mono-num hidden sm:inline">
+                {sources.length > 0 ? `${sources.length} سيرفر` : 'جارٍ الفحص'}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Left Side (RTL) / Second Row on Mobile: Active Channel Title, Resolution & Actions */}
@@ -1716,47 +1755,63 @@ export function VideoStage({
       </div>
       )}
 
-      {/* Player Engine & Highest Quality Bar */}
+      {/* Player Engine & Main Source Official Player Bar */}
       {showEngineBar && channel && activeSource && (
-        <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0D0E1A] px-3 py-2 border-b border-white/6">
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0D0F14] px-3 py-2 border-b border-white/[0.08]">
           <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto py-0.5 scrollbar-none">
-            <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-semibold text-slate-400">
-              <Cpu className="h-3.5 w-3.5 text-violet-400" />
-              <span>المشغل:</span>
+            <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-slate-400">
+              <Cpu className="h-3.5 w-3.5 text-blue-400" />
+              <span>المشغلات ({compatibleEngines.length}):</span>
             </span>
 
             <button
               type="button"
               onClick={() => handleSelectEngine('auto')}
-              className={`ui-moment-btn shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-[11px] font-bold transition-colors ${
+              className={`shrink-0 whitespace-nowrap rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
                 preferredEngine === 'auto'
-                  ? `${accent.solidBg} text-white`
-                  : 'bg-white/6 text-slate-300 hover:bg-white/12 hover:text-white'
+                  ? 'bg-blue-600 text-white'
+                  : 'border border-white/[0.08] bg-[#161922] text-slate-300 hover:bg-[#1E222E] hover:text-white'
               }`}
             >
               تلقائي ({ENGINE_LABELS[activeEngine]})
             </button>
 
-            {compatibleEngines.map((eng) => {
-              const isManuallySelected = preferredEngine === eng;
-              const isRunning = activeEngine === eng;
-              return (
-                <button
-                  key={eng}
-                  type="button"
-                  onClick={() => handleSelectEngine(eng)}
-                  className={`ui-moment-btn shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-[11px] font-semibold transition-colors ${
-                    isManuallySelected
-                      ? `${accent.solidBg} text-white`
-                      : isRunning
-                        ? `border ${accent.border} ${accent.softBg} ${accent.textLight}`
-                        : 'bg-white/6 text-slate-300 hover:bg-white/12 hover:text-white'
-                  }`}
-                >
-                  {ENGINE_LABELS[eng]}
-                </button>
-              );
-            })}
+            {effectiveOfficialPlayerUrl && (
+              <button
+                type="button"
+                onClick={() => handleSelectEngine('webplayer')}
+                className={`shrink-0 whitespace-nowrap rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                  activeEngine === 'webplayer'
+                    ? 'bg-emerald-600 text-white'
+                    : 'border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
+                }`}
+              >
+                المشغل الرئيسي من المصدر
+              </button>
+            )}
+
+            {compatibleEngines
+              .filter((eng) => eng !== 'webplayer')
+              .map((eng) => {
+                const isManuallySelected = preferredEngine === eng;
+                const isRunning = activeEngine === eng;
+                return (
+                  <button
+                    key={eng}
+                    type="button"
+                    onClick={() => handleSelectEngine(eng)}
+                    className={`shrink-0 whitespace-nowrap rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                      isManuallySelected
+                        ? 'bg-blue-600 text-white'
+                        : isRunning
+                          ? 'border border-blue-500/50 bg-blue-500/15 text-blue-200'
+                          : 'border border-white/[0.08] bg-[#161922] text-slate-300 hover:bg-[#1E222E] hover:text-white'
+                    }`}
+                  >
+                    {ENGINE_LABELS[eng]}
+                  </button>
+                );
+              })}
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -1786,7 +1841,7 @@ export function VideoStage({
                   aria-label="الجودة"
                   className="cursor-pointer rounded-lg border border-white/12 bg-[#161829] px-2.5 py-1.5 text-[11px] font-semibold font-mono-num text-white focus:border-violet-400 focus:outline-none"
                 >
-                  <option value={-1}>تلقائي ذكي (أعلى دقة)</option>
+                  <option value={-1}>تلقائي ذكي (تصاعد من الضعيف إلى HD/4K)</option>
                   {qualities.map((q) => (
                     <option key={q.id} value={q.id}>
                       {q.label}
@@ -1857,11 +1912,11 @@ export function VideoStage({
           />
         )}
 
-        {/* Remote Web Player Engine */}
-        {channel && useWebPlayerEngine && activeSource?.officialPlayerUrl && !isFatalError && (
+        {/* Main Source Official Web Player */}
+        {channel && useWebPlayerEngine && effectiveOfficialPlayerUrl && !isFatalError && (
           <iframe
-            key={`webplayer_${activeStreamKey}_${reloadNonce}`}
-            src={activeSource.officialPlayerUrl}
+            key={`webplayer_${channel.id}_${activeStreamKey}_${reloadNonce}`}
+            src={effectiveOfficialPlayerUrl}
             title={channel.name}
             allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
             referrerPolicy="no-referrer"
@@ -2299,9 +2354,86 @@ export function VideoStage({
         )}
       </div>
 
+      {/* Integrated Flat Server Switcher Panel Inside the Player Shell */}
+      {channel && !isFullscreen && (
+        <div className="border-t border-white/[0.08] bg-[#111318] px-3 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <span className="text-xs font-semibold text-slate-200">
+              سيرفرات البث المتاحة
+            </span>
+            <span className="text-[11px] font-mono-num text-slate-400">
+              {loadingStreams
+                ? 'جارٍ التحديث...'
+                : `${sources.length} سيرفر · ${new Set(sources.map((s) => s.originHost).filter(Boolean)).size || sources.length} مستقل`}
+            </span>
+          </div>
+
+          {sources.length === 0 ? (
+            <p className="text-xs text-slate-400 py-1">
+              {loadingStreams ? 'جارٍ جلب السيرفرات من المصدر الرئيسي...' : 'لا توجد سيرفرات إضافية حالياً.'}
+            </p>
+          ) : (
+            <div className="flex items-center gap-2 overflow-x-auto pb-0.5 scrollbar-none">
+              {sources.map((src, idx) => {
+                const selected = idx === activeSourceIndex;
+                const tag = getShortServerTag(src);
+                const enginesCount =
+                  (src.compatibleEngines && src.compatibleEngines.length) ||
+                  getCompatibleEngines(src, isRadioOrAudio).length;
+                const statusDot =
+                  src.status === 'verified' || src.probeHealthy
+                    ? 'bg-emerald-400'
+                    : src.status === 'embed'
+                      ? 'bg-blue-400'
+                      : 'bg-slate-500';
+                return (
+                  <button
+                    key={`${src.id}_${idx}`}
+                    type="button"
+                    data-server-btn="true"
+                    title={`${src.label}${src.originHost ? ` · ${src.originHost}` : ''} · ${enginesCount} مشغل`}
+                    onClick={() => onSelectSource(idx)}
+                    className={`flex shrink-0 items-center gap-2 rounded-md border px-3 py-2 text-right transition-colors min-w-[128px] ${
+                      selected
+                        ? 'border-blue-500 bg-blue-600/20 text-white'
+                        : 'border-white/[0.08] bg-[#161922] text-slate-300 hover:border-white/[0.2] hover:bg-[#1E222E]'
+                    }`}
+                  >
+                    <span
+                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded font-mono-num text-[11px] font-semibold ${
+                        selected ? 'bg-blue-600 text-white' : 'bg-[#0D0F14] text-slate-300'
+                      }`}
+                    >
+                      {idx + 1}
+                    </span>
+                    <div className="min-w-0 flex flex-col">
+                      <span className="truncate text-[11px] font-semibold leading-tight flex items-center gap-1">
+                        <span>{tag}</span>
+                        {src.isIndependentHost && (
+                          <span className="rounded bg-emerald-500/15 px-1 text-[9px] text-emerald-300">
+                            مستقل
+                          </span>
+                        )}
+                      </span>
+                      <span className="flex items-center gap-1 text-[10px] text-slate-400 font-mono-num leading-tight">
+                        <span className={`h-1.5 w-1.5 rounded-full ${statusDot}`} aria-hidden="true" />
+                        {typeof src.latencyMs === 'number' && src.latencyMs > 0
+                          ? `${src.latencyMs}ms`
+                          : src.format.toUpperCase()}
+                        <span>· {enginesCount} مشغل</span>
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Smart TV Horizontal Quick Channel Zap Dock */}
       {showDock && dockChannels.length > 0 && onSelectChannel && (
-        <div className="border-t border-white/8 bg-[#0A0B13] px-3 py-3">
+        <div className="border-t border-white/[0.08] bg-[#0D0F14] px-3 py-3">
           <div
             ref={dockScrollRef}
             className="flex items-stretch gap-2.5 overflow-x-auto pb-0.5 scrollbar-none"

@@ -1,34 +1,36 @@
-# بناء تطبيق ميمي (MEMI TV) بصيغة APK لجميع الأجهزة
+# بناء تطبيق الأندرويد الأصلي ميمي (MEMI TV) — Kotlin + Jetpack Compose + Media3 ExoPlayer
 
-يدعم هذا المشروع في ملف **APK واحد**:
+هذا المجلد يحتوي على **مشروع Android أصلي كامل** يدعم في ملف **APK واحد**:
 - هواتف Android
 - الأجهزة اللوحية (Tablets)
-- شاشات وأجهزة **Android TV / Google TV** (مع بانر Leanback وريموت كنترول كامل: الأسهم، موافق/OK، رجوع، تغيير القنوات Channel+/Channel-، كتم الصوت، تشغيل/إيقاف مؤقت).
+- شاشات وأجهزة **Android TV / Google TV** (واجهة `NavigationRail` + بانر Leanback + تحكم كامل بالريموت كنترول D-pad)
 
-## الطريقة 1: عبر Android Studio (الأسهل والأسرع)
+## المميزات المدمجة في التطبيق
+- واجهة **Material 3 Dark** مطابقة لهيكل الموقع بدون تأثيرات ثلاثية أبعاد أو نيون.
+- مشغل **Media3 ExoPlayer** أصلي يدعم **HLS / DASH** مع زمن تحميل منخفض جداً وتحويل تلقائي فوري لأسرع سيرفر بديل عند أي انقطاع.
+- مشغل `WebView` مدمج احتياطي لسيرفرات `iframe / embed`.
+- عميل **OkHttp** يربط التطبيق تلقائياً بنقاط `/api/v1/android/*` عبر الترويسة الدائمة `X-API-Key`.
+- شاشة **«الربط»** داخل التطبيق لتحديث `APP_URL` و`X-API-Key` مباشرة دون إعادة بناء الـ APK عند الحاجة.
+
+## الطريقة 1: عبر Android Studio (الأسهل)
 1. افتح المجلد `android-tv-apk` داخل **Android Studio**.
-2. انتظر حتى ينتهي Gradle Sync تلقائياً.
-3. لتغيير رابط المنصة عند الحاجة، عدّل `APP_URL` داخل `app/build.gradle.kts` (الافتراضي: `https://memetv.ai.studio`).
-4. من القائمة العلوية اختر: **Build ← Build Bundle(s) / APK(s) ← Build APK(s)**.
-5. ستجد ملف التثبيت الجاهز في:
+2. انتظر حتى يكتمل **Gradle Sync**.
+3. من لوحة التحكم `/meme` انسخ **عنوان الخادم (`APP_URL`)** و**كود `X-API-Key`**.
+4. يمكنك تمريرهما وقت البناء أو لصقهما مباشرة من داخل التطبيق عبر تبويب **«الربط»**.
+5. اختر: **Build ← Build Bundle(s) / APK(s) ← Build APK(s)**.
+6. ستجد ملف APK في:
    `android-tv-apk/app/build/outputs/apk/debug/app-debug.apk`
 
-## الطريقة 2: سطر الأوامر (Gradle)
+## الطريقة 2: عبر سطر الأوامر (مع دمج كود X-API-Key)
 ```bash
 cd android-tv-apk
 chmod +x build-apk.sh
-./build-apk.sh https://memetv.ai.studio
+./build-apk.sh "https://YOUR_APP_URL" "memi_ak_YOUR_X_API_KEY"
 ```
 
-## الطريقة 3: عبر Bubblewrap (TWA)
-```bash
-npm install -g @bubblewrap/cli
-cd android-tv-apk
-bubblewrap build
-```
-*(يمكنك استبدال `sha256_cert_fingerprints` داخل `public/.well-known/assetlinks.json` ببصمة مفتاح التوقيع الخاص بك لإخفاء شريط المتصفح بالكامل).*
-
-## التثبيت على Android TV
-1. فعّل خيار تثبيت التطبيقات من مصادر غير معروفة على التلفزيون.
-2. انقل ملف `app-debug.apk` عبر USB أو تطبيق Send Files to TV.
-3. ثبّت التطبيق — سيظهر بأيقونة وبانر **MEMI TV** في واجهة Android TV الرئيسية مع دعم كامل للريموت كنترول.
+## نقاط API التي يستهلكها التطبيق (تتطلب ترويسة `X-API-Key`)
+- `GET /api/v1/android/bootstrap`
+- `GET /api/v1/android/topics?type=tv|radio`
+- `GET /api/v1/android/channels?topic=bein_sport&type=tv`
+- `GET /api/v1/android/bein`
+- `GET /api/v1/android/channel/{channelId}/streams?type=tv`

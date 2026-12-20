@@ -1,13 +1,13 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { Play, Radio, Star, Tv } from 'lucide-react';
 import type { BroadcastChannel } from '../types/broadcast';
-import { resetCardTilt, spawnCardClickRipple, updateCardTilt } from '../utils/cardEffects';
 
 interface ChannelCardProps {
   channel: BroadcastChannel;
+  channelNumber?: number;
   isActive: boolean;
   isFavorite: boolean;
-  channelNumber?: number;
+  subtitle?: string;
   onSelect: (channel: BroadcastChannel) => void;
   onToggleFavorite: (channelId: string) => void;
   onPrefetch?: (channel: BroadcastChannel) => void;
@@ -15,121 +15,95 @@ interface ChannelCardProps {
 
 export function ChannelCard({
   channel,
+  channelNumber,
   isActive,
   isFavorite,
-  channelNumber,
+  subtitle,
   onSelect,
   onToggleFavorite,
   onPrefetch,
 }: ChannelCardProps) {
-  const [imgFailed, setImgFailed] = useState(false);
-  const cardRef = useRef<HTMLDivElement | null>(null);
+  const [imgError, setImgError] = useState(false);
 
   return (
     <div
-      ref={cardRef}
-      onPointerEnter={() => onPrefetch?.(channel)}
-      onPointerMove={updateCardTilt}
-      onPointerLeave={resetCardTilt}
-      onPointerCancel={resetCardTilt}
-      className={`ui-moment-card group relative flex flex-col overflow-hidden rounded-2xl border transition-colors ${
+      role="button"
+      tabIndex={0}
+      data-tv-card="true"
+      onClick={() => onSelect(channel)}
+      onMouseEnter={() => onPrefetch?.(channel)}
+      onFocus={() => onPrefetch?.(channel)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onSelect(channel);
+        }
+      }}
+      className={`group relative flex flex-col overflow-hidden rounded-lg border text-right transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
         isActive
-          ? 'border-white/35 bg-[#161923] shadow-2xl shadow-black/70'
-          : 'border-white/[0.08] bg-[#0D1017] hover:border-white/22 hover:bg-[#131722] focus-within:border-white/35'
+          ? 'border-blue-500 bg-[#151A24]'
+          : 'border-white/[0.08] bg-[#111318] hover:border-white/[0.18] hover:bg-[#171A22]'
       }`}
     >
-      <button
-        type="button"
-        aria-label={isFavorite ? `إزالة ${channel.name} من المفضلة` : `إضافة ${channel.name} للمفضلة`}
-        onClick={(e) => {
-          e.stopPropagation();
-          onToggleFavorite(channel.id);
-        }}
-        className={`absolute top-2 left-2 z-10 flex h-9 w-9 items-center justify-center rounded-full backdrop-blur-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white/50 ${
-          isFavorite
-            ? 'text-amber-300 bg-black/60'
-            : 'text-slate-300/80 bg-black/35 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-white'
-        }`}
-      >
-        <Star className={`h-4 w-4 ${isFavorite ? 'fill-amber-300' : ''}`} />
-      </button>
-
-      <button
-        type="button"
-        data-tv-card="true"
-        onFocus={() => onPrefetch?.(channel)}
-        onClick={(e) => {
-          spawnCardClickRipple(cardRef.current, e);
-          onSelect(channel);
-        }}
-        className="flex flex-1 flex-col text-right rounded-2xl focus:outline-none"
-      >
-        <div className="relative flex aspect-[16/9] w-full items-center justify-center bg-gradient-to-b from-[#171B26] via-[#0F121A] to-[#0A0C12] p-5">
-          {typeof channelNumber === 'number' && (
-            <span
-              aria-hidden="true"
-              className="absolute top-3 right-3 font-mono-num text-[11px] font-medium text-slate-400/75"
-            >
-              {String(channelNumber).padStart(2, '0')}
-            </span>
-          )}
-
-          {channel.logoUrl && !imgFailed ? (
-            <img
-              src={channel.logoUrl}
-              alt={channel.name}
-              loading="lazy"
-              referrerPolicy="no-referrer"
-              onError={() => setImgFailed(true)}
-              className="ui-moment-depth max-h-16 sm:max-h-[74px] max-w-[72%] object-contain"
-            />
-          ) : channel.type === 'radio' ? (
-            <Radio className="ui-moment-depth h-9 w-9 text-slate-400" />
-          ) : (
-            <Tv className="ui-moment-depth h-9 w-9 text-slate-600" />
-          )}
-
-          <span
-            aria-hidden="true"
-            className={`absolute bottom-3 right-3 flex h-9 w-9 items-center justify-center rounded-full bg-white text-[#06070A] shadow-lg transition-all duration-200 ${
-              isActive
-                ? 'opacity-100 scale-100'
-                : 'opacity-0 scale-90 group-hover:opacity-100 group-hover:scale-100 group-focus-within:opacity-100 group-focus-within:scale-100'
-            }`}
-          >
-            <Play className="h-4 w-4 fill-[#06070A]" />
+      {/* Clean Flat 16:9 Artwork Stage */}
+      <div className="relative flex aspect-[16/9] w-full items-center justify-center bg-[#0C0E13] px-4 py-3 border-b border-white/[0.06]">
+        {channelNumber !== undefined && (
+          <span className="absolute top-2 right-2 font-mono-num text-[11px] font-medium text-slate-400">
+            {String(channelNumber).padStart(2, '0')}
           </span>
-        </div>
+        )}
 
-        <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] px-4 py-3">
-          <div className="min-w-0 space-y-0.5">
-            <h3
-              className={`line-clamp-1 text-sm font-bold tracking-tight ${
-                isActive ? 'text-white' : 'text-slate-100'
-              }`}
-            >
-              {channel.name}
-            </h3>
-            <p className="text-[11px] text-slate-400 truncate">
-              {channel.type === 'radio'
-                ? 'بث إذاعي مباشر'
-                : isActive
-                  ? 'يعمل الآن · مباشر'
-                  : channel.sources.length > 1
-                    ? `مباشر · ${channel.sources.length} سيرفرات`
-                    : 'بث مباشر · جودة متكيّفة'}
-            </p>
-          </div>
-          {isActive && (
-            <span
-              aria-hidden="true"
-              className="text-[10px] font-bold text-emerald-400 whitespace-nowrap shrink-0"
-            >
-              نشط
-            </span>
-          )}
-        </div>
-      </button>
+        <button
+          type="button"
+          aria-label={isFavorite ? 'إزالة من المفضلة' : 'إضافة إلى المفضلة'}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleFavorite(channel.id);
+          }}
+          className={`absolute top-1.5 left-1.5 flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+            isFavorite
+              ? 'text-amber-400 bg-white/[0.06]'
+              : 'text-slate-500 hover:bg-white/[0.08] hover:text-slate-200'
+          }`}
+        >
+          <Star className={`h-3.5 w-3.5 ${isFavorite ? 'fill-amber-400' : ''}`} />
+        </button>
+
+        {channel.logoUrl && !imgError ? (
+          <img
+            src={channel.logoUrl}
+            alt={channel.name}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={() => setImgError(true)}
+            className="max-h-14 max-w-[78%] object-contain"
+          />
+        ) : channel.type === 'radio' ? (
+          <Radio className="h-8 w-8 text-slate-500" />
+        ) : (
+          <Tv className="h-8 w-8 text-slate-500" />
+        )}
+
+        {isActive && (
+          <span
+            aria-label="قيد التشغيل"
+            className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-semibold text-white"
+          >
+            <Play className="h-2.5 w-2.5 fill-white" />
+            مباشر
+          </span>
+        )}
+      </div>
+
+      {/* Crisp Editorial Metadata Footer */}
+      <div className="flex flex-1 flex-col justify-between gap-0.5 px-3 py-2.5">
+        <h3 className="truncate font-display text-sm font-semibold text-slate-100 group-hover:text-white">
+          {channel.name}
+        </h3>
+        <p className="truncate text-[11px] text-slate-400">
+          {subtitle || (channel.type === 'radio' ? 'بث إذاعي' : 'بث مباشر')}
+        </p>
+      </div>
     </div>
   );
 }

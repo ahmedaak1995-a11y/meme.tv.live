@@ -101,7 +101,7 @@ export function evaluatePlaybackWatchdog(
     };
   }
 
-  const cooldownMs = config.cooldownMs ?? 1800;
+  const cooldownMs = config.cooldownMs ?? 1200;
   const minRateMbps =
     config.lowRateThresholdMbps ?? (telemetry?.isRadio ? 0.06 : 0.95);
   const lowRateFailoverTicks = config.lowRateFailoverTicks ?? 2;
@@ -208,10 +208,10 @@ export function evaluatePlaybackWatchdog(
   }
 
   const frozenMs = Math.max(0, nowMs - nextState.lastAdvanceMs);
-  const recoverMs = config.recoverThresholdMs ?? 2000;
+  const recoverMs = config.recoverThresholdMs ?? 1400;
   const failoverMs = hasStartedPlaying
-    ? (config.failoverThresholdMs ?? 4000)
-    : (config.initialStartupFailoverMs ?? 5500);
+    ? (config.failoverThresholdMs ?? 3000)
+    : (config.initialStartupFailoverMs ?? 4200);
 
   if (frozenMs >= failoverMs && nextState.stallEvents >= 1) {
     return {
@@ -251,6 +251,17 @@ export function pickFastestBackupSourceIndex(
   currentIndex: number,
   failedIndices: Set<number>
 ): number {
+  const usedHosts = new Set<string>();
+  const addHost = (s: StreamSource | undefined) => {
+    if (!s) return;
+    const host = s.originHost?.toLowerCase();
+    if (host) usedHosts.add(host);
+  };
+  addHost(sources[currentIndex]);
+  for (const idx of failedIndices) {
+    addHost(sources[idx]);
+  }
+
   let bestIdx = -1;
   let bestScore = Number.POSITIVE_INFINITY;
 
@@ -259,8 +270,12 @@ export function pickFastestBackupSourceIndex(
     const s = sources[i];
     const healthPenalty = s.probeHealthy === true ? 0 : s.probeHealthy === undefined ? 5000 : 20000;
     const tierPenalty = s.status === 'verified' ? 0 : s.status === 'embed' ? 250 : 1200;
+    const hostKey = s.originHost?.toLowerCase() || '';
+    // Strongly prefer an independent CDN/origin host over another alias on a failing host
+    const sameHostPenalty = hostKey && usedHosts.has(hostKey) ? 650 : 0;
+    const diversityBonus = s.isIndependentHost ? -120 : 0;
     const latency = typeof s.latencyMs === 'number' && Number.isFinite(s.latencyMs) ? s.latencyMs : 900;
-    const score = healthPenalty + tierPenalty + latency;
+    const score = healthPenalty + tierPenalty + sameHostPenalty + diversityBonus + latency;
     if (score < bestScore) {
       bestScore = score;
       bestIdx = i;

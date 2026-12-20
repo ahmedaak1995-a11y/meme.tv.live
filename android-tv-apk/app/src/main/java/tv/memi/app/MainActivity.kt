@@ -1,307 +1,198 @@
 package tv.memi.app
 
-import android.annotation.SuppressLint
-import android.content.Intent
-import android.graphics.Color
-import android.net.Uri
+import android.content.Context
 import android.os.Bundle
-import android.view.Gravity
-import android.view.KeyEvent
-import android.view.View
-import android.view.ViewGroup
-import android.view.WindowManager
-import android.webkit.CookieManager
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import android.widget.Button
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.TextView
-import androidx.appcompat.app.AppCompatActivity
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.launch
+import tv.memi.app.data.ApiClient
+import tv.memi.app.data.BeinRepairStatus
+import tv.memi.app.data.ChannelItem
+import tv.memi.app.data.StreamSourceItem
+import tv.memi.app.data.TopicItem
+import tv.memi.app.ui.HomeScreen
+import tv.memi.app.ui.MemiTab
+import tv.memi.app.ui.PlayerScreen
+import tv.memi.app.ui.theme.MemiTheme
 
-/**
- * Fullscreen hardware-accelerated shell for Phones, Tablets, and Android TV.
- * Supports D-pad remote control, Channel Up/Down, MediaPlayPause, Back,
- * HTML5 fullscreen video, Google Sign-In external tabs, and keep-screen-on playback.
- */
-class MainActivity : AppCompatActivity() {
-
-    private lateinit var rootContainer: FrameLayout
-    private lateinit var webView: WebView
-    private lateinit var errorOverlay: LinearLayout
-    private var customVideoView: View? = null
-    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
-
-    @SuppressLint("SetJavaScriptEnabled")
+class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, true)
 
-        // Keep TV / Tablet / Phone screen awake while watching live channels
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        enableImmersiveFullscreen()
+        val prefs = getSharedPreferences("memi_tv_prefs", Context.MODE_PRIVATE)
+        val initialBaseUrl = prefs.getString("base_url", null)
+            ?.takeIf { it.isNotBlank() }
+            ?: BuildConfig.APP_URL
+        val initialApiKey = prefs.getString("x_api_key", null)
+            ?.takeIf { it.isNotBlank() }
+            ?: BuildConfig.X_API_KEY
 
-        rootContainer = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#06070A"))
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        }
+        val apiClient = ApiClient(initialBaseUrl, initialApiKey)
 
-        webView = WebView(this).apply {
-            setBackgroundColor(Color.parseColor("#06070A"))
-            isFocusable = true
-            isFocusableInTouchMode = true
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        }
+        setContent {
+            MemiTheme {
+                val scope = rememberCoroutineScope()
+                var baseUrl by remember { mutableStateOf(initialBaseUrl) }
+                var apiKey by remember { mutableStateOf(initialApiKey) }
 
-        configureWebView(webView)
-        errorOverlay = buildErrorOverlay()
+                var siteName by remember { mutableStateOf("ميمي - MEMI TV") }
+                var activeTab by remember { mutableStateOf(if (apiKey.isBlank()) MemiTab.API else MemiTab.HOME) }
+                var tvTopics by remember { mutableStateOf<List<TopicItem>>(emptyList()) }
+                var radioTopics by remember { mutableStateOf<List<TopicItem>>(emptyList()) }
+                var beinChannels by remember { mutableStateOf<List<ChannelItem>>(emptyList()) }
+                var topicChannels by remember { mutableStateOf<List<ChannelItem>>(emptyList()) }
+                var selectedTopicId by remember { mutableStateOf("") }
+                var beinRepair by remember { mutableStateOf(BeinRepairStatus()) }
 
-        rootContainer.addView(webView)
-        rootContainer.addView(errorOverlay)
-        setContentView(rootContainer)
+                var loading by remember { mutableStateOf(false) }
+                var errorText by remember { mutableStateOf<String?>(null) }
 
-        val launchUrl = intent?.dataString?.takeIf { it.startsWith("http") } ?: BuildConfig.APP_URL
-        webView.loadUrl(launchUrl)
-        webView.requestFocus()
-    }
+                var activeChannel by remember { mutableStateOf<ChannelItem?>(null) }
+                var activeSources by remember { mutableStateOf<List<StreamSourceItem>>(emptyList()) }
+                var loadingStreams by remember { mutableStateOf(false) }
+                var playerError by remember { mutableStateOf<String?>(null) }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun configureWebView(view: WebView) {
-        val settings: WebSettings = view.settings
-        settings.javaScriptEnabled = true
-        settings.domStorageEnabled = true
-        settings.databaseEnabled = true
-        settings.mediaPlaybackRequiresUserGesture = false
-        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        settings.cacheMode = WebSettings.LOAD_DEFAULT
-        settings.useWideViewPort = true
-        settings.loadWithOverviewMode = true
-        settings.allowContentAccess = true
-        settings.javaScriptCanOpenWindowsAutomatically = true
-        settings.setSupportMultipleWindows(false)
-        settings.userAgentString = "${settings.userAgentString} MemiTvApp/1.0"
-
-        CookieManager.getInstance().apply {
-            setAcceptCookie(true)
-            setAcceptThirdPartyCookies(view, true)
-        }
-
-        view.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(
-                view: WebView?,
-                request: WebResourceRequest?
-            ): Boolean {
-                val uri = request?.url ?: return false
-                val scheme = uri.scheme?.lowercase() ?: return false
-                if (scheme != "http" && scheme != "https") {
-                    return try {
-                        startActivity(Intent(Intent.ACTION_VIEW, uri))
-                        true
-                    } catch (_: Exception) {
-                        true
+                fun loadBootstrap() {
+                    scope.launch {
+                        loading = true
+                        errorText = null
+                        try {
+                            val data = apiClient.fetchBootstrap()
+                            siteName = data.siteName
+                            tvTopics = data.tvTopics
+                            radioTopics = data.radioTopics
+                            beinChannels = data.beinChannels
+                            beinRepair = data.beinRepair
+                            if (selectedTopicId.isBlank() && data.tvTopics.isNotEmpty()) {
+                                selectedTopicId = data.tvTopics.first().id
+                            }
+                        } catch (e: Exception) {
+                            errorText = e.message ?: "تعذر الاتصال بالخادم"
+                        } finally {
+                            loading = false
+                        }
                     }
                 }
-                return false
-            }
 
-            override fun onPageFinished(view: WebView?, url: String?) {
-                errorOverlay.visibility = View.GONE
-                super.onPageFinished(view, url)
-            }
-
-            override fun onReceivedError(
-                view: WebView?,
-                request: WebResourceRequest?,
-                error: WebResourceError?
-            ) {
-                if (request?.isForMainFrame == true) {
-                    errorOverlay.visibility = View.VISIBLE
+                fun loadTopicChannels(topic: TopicItem) {
+                    selectedTopicId = topic.id
+                    scope.launch {
+                        loading = true
+                        errorText = null
+                        try {
+                            topicChannels = apiClient.fetchChannelsByTopic(topic.id, topic.type)
+                        } catch (e: Exception) {
+                            errorText = e.message ?: "فشل تحميل قنوات الباقة"
+                        } finally {
+                            loading = false
+                        }
+                    }
                 }
-                super.onReceivedError(view, request, error)
-            }
-        }
 
-        view.webChromeClient = object : WebChromeClient() {
-            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                if (customVideoView != null) {
-                    callback?.onCustomViewHidden()
-                    return
+                fun openChannel(channel: ChannelItem, refresh: Boolean = false) {
+                    activeChannel = channel
+                    activeSources = channel.sources
+                    playerError = null
+                    loadingStreams = true
+                    scope.launch {
+                        try {
+                            val bundle = apiClient.fetchChannelStreams(channel.id, channel.type, refresh)
+                            activeSources = bundle.sources
+                            if (bundle.sources.isEmpty()) {
+                                playerError = "لم يتم العثور على سيرفرات صالحة حالياً"
+                            }
+                        } catch (e: Exception) {
+                            if (activeSources.isEmpty()) {
+                                playerError = e.message ?: "فشل جلب سيرفرات القناة"
+                            }
+                        } finally {
+                            loadingStreams = false
+                        }
+                    }
                 }
-                customVideoView = view
-                customViewCallback = callback
-                webView.visibility = View.GONE
-                rootContainer.addView(
-                    view,
-                    FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
+
+                LaunchedEffect(Unit) {
+                    if (apiKey.isNotBlank()) {
+                        loadBootstrap()
+                    }
+                }
+
+                BackHandler(enabled = activeChannel != null) {
+                    activeChannel = null
+                    activeSources = emptyList()
+                    playerError = null
+                }
+
+                val currentCh = activeChannel
+                if (currentCh != null) {
+                    PlayerScreen(
+                        channel = currentCh,
+                        sources = activeSources,
+                        loadingStreams = loadingStreams,
+                        errorMessage = playerError,
+                        onBack = {
+                            activeChannel = null
+                            activeSources = emptyList()
+                            playerError = null
+                        },
+                        onRetryFetch = { openChannel(currentCh, refresh = true) }
                     )
-                )
-                enableImmersiveFullscreen()
-            }
-
-            override fun onHideCustomView() {
-                exitCustomVideoView()
+                } else {
+                    HomeScreen(
+                        siteName = siteName,
+                        activeTab = activeTab,
+                        onSelectTab = { tab ->
+                            activeTab = tab
+                            if (tab == MemiTab.TV && tvTopics.isNotEmpty() && topicChannels.isEmpty()) {
+                                loadTopicChannels(tvTopics.first())
+                            } else if (tab == MemiTab.RADIO && radioTopics.isNotEmpty()) {
+                                loadTopicChannels(radioTopics.first())
+                            }
+                        },
+                        tvTopics = tvTopics,
+                        radioTopics = radioTopics,
+                        beinChannels = beinChannels,
+                        topicChannels = topicChannels,
+                        selectedTopicId = selectedTopicId,
+                        onSelectTopic = { loadTopicChannels(it) },
+                        beinRepair = beinRepair,
+                        isLoading = loading,
+                        errorText = errorText,
+                        currentBaseUrl = baseUrl,
+                        currentApiKey = apiKey,
+                        onSaveConnection = { newUrl, newKey ->
+                            baseUrl = newUrl
+                            apiKey = newKey
+                            apiClient.updateConnection(newUrl, newKey)
+                            prefs.edit()
+                                .putString("base_url", newUrl)
+                                .putString("x_api_key", newKey)
+                                .apply()
+                            activeTab = MemiTab.HOME
+                            loadBootstrap()
+                        },
+                        onRefresh = {
+                            if (activeTab == MemiTab.TV || activeTab == MemiTab.RADIO) {
+                                val list = if (activeTab == MemiTab.TV) tvTopics else radioTopics
+                                list.firstOrNull { it.id == selectedTopicId }?.let { loadTopicChannels(it) }
+                                    ?: loadBootstrap()
+                            } else {
+                                loadBootstrap()
+                            }
+                        },
+                        onOpenChannel = { openChannel(it) }
+                    )
+                }
             }
         }
-    }
-
-    private fun buildErrorOverlay(): LinearLayout {
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#06070A"))
-            visibility = View.GONE
-            setPadding(48, 48, 48, 48)
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-
-            addView(TextView(this@MainActivity).apply {
-                text = "تعذر الاتصال بمنصة ميمي"
-                setTextColor(Color.WHITE)
-                textSize = 20f
-                gravity = Gravity.CENTER
-                setPadding(0, 0, 0, 16)
-            })
-
-            addView(TextView(this@MainActivity).apply {
-                text = "تحقق من اتصال الإنترنت ثم أعد المحاولة"
-                setTextColor(Color.parseColor("#94A3B8"))
-                textSize = 14f
-                gravity = Gravity.CENTER
-                setPadding(0, 0, 0, 32)
-            })
-
-            addView(Button(this@MainActivity).apply {
-                text = "إعادة المحاولة"
-                isFocusable = true
-                setBackgroundColor(Color.parseColor("#7C3AED"))
-                setTextColor(Color.WHITE)
-                setOnClickListener {
-                    errorOverlay.visibility = View.GONE
-                    webView.loadUrl(BuildConfig.APP_URL)
-                }
-            })
-        }
-    }
-
-    private fun exitCustomVideoView() {
-        customVideoView?.let { rootContainer.removeView(it) }
-        customVideoView = null
-        customViewCallback?.onCustomViewHidden()
-        customViewCallback = null
-        webView.visibility = View.VISIBLE
-        enableImmersiveFullscreen()
-    }
-
-    private fun dispatchRemoteKeyToJs(keyName: String) {
-        val safeKey = keyName.replace("'", "")
-        webView.evaluateJavascript(
-            "window.dispatchEvent(new KeyboardEvent('keydown', { key: '$safeKey', bubbles: true, cancelable: true }));",
-            null
-        )
-    }
-
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        when (keyCode) {
-            KeyEvent.KEYCODE_DPAD_UP -> {
-                dispatchRemoteKeyToJs("ArrowUp")
-                return true
-            }
-            KeyEvent.KEYCODE_DPAD_DOWN -> {
-                dispatchRemoteKeyToJs("ArrowDown")
-                return true
-            }
-            KeyEvent.KEYCODE_DPAD_LEFT -> {
-                dispatchRemoteKeyToJs("ArrowLeft")
-                return true
-            }
-            KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                dispatchRemoteKeyToJs("ArrowRight")
-                return true
-            }
-            KeyEvent.KEYCODE_DPAD_CENTER,
-            KeyEvent.KEYCODE_ENTER -> {
-                webView.evaluateJavascript(
-                    "(document.activeElement && typeof document.activeElement.click === 'function') && document.activeElement.click();",
-                    null
-                )
-                return true
-            }
-            KeyEvent.KEYCODE_CHANNEL_UP,
-            KeyEvent.KEYCODE_PAGE_UP -> {
-                dispatchRemoteKeyToJs("ChannelUp")
-                return true
-            }
-            KeyEvent.KEYCODE_CHANNEL_DOWN,
-            KeyEvent.KEYCODE_PAGE_DOWN -> {
-                dispatchRemoteKeyToJs("ChannelDown")
-                return true
-            }
-            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                dispatchRemoteKeyToJs("MediaPlayPause")
-                return true
-            }
-            KeyEvent.KEYCODE_VOLUME_MUTE -> {
-                dispatchRemoteKeyToJs("AudioVolumeMute")
-                return true
-            }
-            KeyEvent.KEYCODE_BACK -> {
-                if (customVideoView != null) {
-                    exitCustomVideoView()
-                    return true
-                }
-                dispatchRemoteKeyToJs("Escape")
-                if (webView.canGoBack()) {
-                    webView.goBack()
-                    return true
-                }
-                return super.onKeyDown(keyCode, event)
-            }
-        }
-        return super.onKeyDown(keyCode, event)
-    }
-
-    private fun enableImmersiveFullscreen() {
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        val controller = WindowInsetsControllerCompat(window, window.decorView)
-        controller.hide(WindowInsetsCompat.Type.systemBars())
-        controller.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-    }
-
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) enableImmersiveFullscreen()
-    }
-
-    override fun onPause() {
-        super.onPause()
-        webView.onPause()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        webView.onResume()
-    }
-
-    override fun onDestroy() {
-        webView.destroy()
-        super.onDestroy()
     }
 }

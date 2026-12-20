@@ -202,7 +202,33 @@ export interface PublicSiteConfig {
 export interface AdminSiteConfig extends PublicSiteConfig {
   adminUsername: string;
   firecrawlConfigured: boolean;
+  xApiKey: string;
   updatedAt: string;
+}
+
+export interface BeinRepairChannelReport {
+  channelId: string;
+  name: string;
+  totalServers: number;
+  healthyServers: number;
+  repairedCount: number;
+  fastestLatencyMs: number;
+  recommendedEngine: PlayerEngineId;
+  fastestFormat: string;
+  status: 'ready' | 'fallback' | 'empty';
+}
+
+export interface BeinRepairSummary {
+  running: boolean;
+  lastRunAt: string | null;
+  totalChannels: number;
+  readyChannels: number;
+  fallbackChannels: number;
+  repairedServersTotal: number;
+  avgFastestLatencyMs: number;
+  durationMs: number;
+  channels: BeinRepairChannelReport[];
+  lastError: string | null;
 }
 
 export interface CrawlerSnapshot {
